@@ -1,64 +1,80 @@
 # Fly
 
-Fly tests Solana program upgrades by replaying real mainnet transactions. Run `npm run fly -- serve` and open [Fly](http://127.0.0.1:4477/).
+**Which deposits and withdrawals would your Solana upgrade reject?**
 
-**Super mode with CoinGecko** opens by default when a CoinGecko key is configured. Select **Use example** and **Run test** to replay [three saved Meteora deposits](examples/meteora/README.md). A demo build raises the deposit minimum and rejects one deposit worth about $32. Remove the demo build to check the original program alone, or replace it with your own Meteora build.
+Fly uses CoinGecko to find real liquidity events, replays their Solana transactions against two program builds, and reports what changed. Each result includes the historical USD value of the event and a check against what happened on mainnet.
 
-For a live test, paste a PumpSwap or Meteora DAMM v2 pool address, add the pool program’s new `.so` file and select **Run test**. Fly scans up to 100 recent deposits and withdrawals, selects up to 10 of the largest by USD value and finds the program and slots automatically. Editing the example address switches back to live data and removes the demo build.
+[Try Fly](https://fly.anamansari062.com/) · [Read the example report](docs/meteora-report.md) · [Run locally](#quick-start) · [Inspect the demo change](examples/meteora/minimum-deposit.patch)
 
-**Manual** lets you enter a program ID and slots. To try Fly offline, select **Manual**, then **Use example** and **Run test**. This replays four saved transactions with a deliberately modified SPL Memo build.
+## Try the Meteora example
 
-The build is optional in either mode. Without one, Fly checks how closely the deployed program reproduces mainnet. Upload a build for an upgrade comparison.
+1. Open [Fly](https://fly.anamansari062.com/) and select **Use example** in **Super mode with CoinGecko**.
+2. Select **Run test**. Fly replays three recorded deposits from the PSTR / WBTC pool on Meteora DAMM v2. You don't need a wallet, API key or build.
+3. Expand **New failure** to compare the original program with a demo build that requires at least **0.0004 WBTC** per deposit.
 
-Each replay also runs a **fidelity check**. Fly compares the old-build replay against what actually happened on mainnet, so you can see whether the simulation inputs are trustworthy.
+The original build reproduced all three mainnet results. The demo build rejected a **$31.56** deposit because its WBTC portion was only **0.00034558 WBTC**. The other two deposits succeeded with different compute usage. The three deposits totaled **$184.06** in historical value. The simulation moves no funds.
 
-```
-$ fly replay examples/memo/fixtures --candidate examples/memo/memo-candidate.so
+[Powered by CoinGecko API](https://www.coingecko.com/en/api) · [How we captured the example](examples/meteora/README.md)
 
-  slot       tx             on-chain  replay fidelity  verdict     CU base → cand   Δ CU
-  480197759  2LhuFhzx…YauB  ok        EXACT            BREAKING    35,390 → 1,095   -34,295 (-96.9%)
-  480197759  5pjTssuN…WLe2  ok        EXACT            CU_CHANGED  8,740 → 1,561    -7,179 (-82.1%)
-  ...
-  480197759 2LhuFhzxg6…YauB
-    candidate error: Instruction 1: InvalidInstructionData
-      - Program log: Memo (len 95): "usertx-46pAKMeTpfTh3PaJ…"
-      + Program log: Memo too long: 95 > 64
-      - Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr success
-      + Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr failed: invalid instruction data
-```
+![Fly reports one new failure and two changes in compute usage across three Meteora deposits.](docs/images/breaking-change.png)
 
-## Hosted version
+<details>
+<summary>See the test setup and transaction details</summary>
 
-On Vercel, the browser sends each test and optional build to a single Node function. The function runs the same simulation as the CLI, then removes the temporary build, fixtures and report. Download reports to share them. Bookmarks work in the browser that saved the result, while its site data remains available.
+### Test setup
 
-The hosted form accepts builds up to 4 MiB and up to three manually selected slots per test. The production firewall allows six test submissions per IP every five minutes, including examples. The local CLI and server retain their own limits.
+The example loads the saved pool and the modified program. Editing the pool address switches to a live lookup and removes the demo build.
 
-To deploy your own instance, import the repository into Vercel. The static output directory is `web`. Configure production secrets from the table below and add an IP rate limit for POST requests in the project firewall before enabling public access. The firewall rule is separate from `vercel.json`. Live pool tests use CoinGecko. Without an archive, live tests use current account state and are approximate.
+![Fly with the Meteora example and minimum-deposit.so selected.](docs/images/meteora-test.png)
+
+### Why the deposit failed
+
+The original program and the recorded transaction both used 84,596 compute units. The demo build stopped at the new minimum check. The log shows the threshold in raw token units.
+
+![Fly compares the recorded transaction, original replay and rejected deposit, with the program log showing the minimum of 40,000 raw units.](docs/images/deposit-details.png)
+
+</details>
+
+## How CoinGecko API is used
+
+In Super mode, Fly requests recent deposits and withdrawals from `/onchain/networks/solana/pools/{pool}/liquidity_events`. It ranks up to 100 events by `volume_in_usd` and selects up to 10 of the largest. Each event's `block_number` and `tx_hash` identify the Solana slot and transaction to replay. Events in the same transaction share one replay.
+
+The report separates the value selected, the value Fly could reliably compare, and the value associated with newly rejected transactions. These amounts describe the sample at the time of execution. They don't estimate future losses or total pool exposure. The saved example includes its original CoinGecko event data for offline use.
+
+## How Solana is used
+
+Fly fetches the transaction, its execution metadata, the accounts it used and the deployed program from Solana RPC. [LiteSVM](https://github.com/LiteSVM/litesvm) runs the transaction with the original build and your updated `.so` on the same inputs. Fly checks the original replay against mainnet status, logs, compute units and balance changes. It excludes unreliable comparisons from confirmed failures and compared USD totals.
+
+To test your own build, enter a PumpSwap or Meteora DAMM v2 pool in **Super mode**, or enter a program ID and slots in **Manual**. Omit the new build to check replay accuracy alone. For confidential builds, use the local CLI.
 
 ## Quick start
 
-Requires Node 22 or later.
+Install Node.js 22 or later. From a fresh checkout, run the bundled example without RPC or API keys.
 
 ```sh
-npm install
-npm link              # optional: puts `fly` on your PATH (otherwise use `npm run fly -- <command>`)
-
-# 1. Offline demos with bundled mainnet fixtures. Each intentionally exits 2 for a regression.
-fly replay examples/meteora/fixtures --candidate examples/meteora/minimum-deposit.so
-fly replay examples/memo/fixtures --candidate examples/memo/memo-candidate.so
-
-# 2. Run the same pool test as Super mode (needs COINGECKO_API_KEY).
-fly test --pool <pool-address> --kind any --scan 100 --limit 10 --rank volume --candidate target/deploy/my_amm.so
-
-# 3. Test a program against chosen slots (no CoinGecko key needed).
-fly test --program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr --slot 480197759-480197761 \
-         --candidate examples/memo/memo-candidate.so
-
-# 4. Open the local program test form.
-fly serve             # → http://127.0.0.1:4477
+git clone https://github.com/anamansari062/fly.git
+cd fly
+npm ci
+npm run fly -- replay examples/meteora/fixtures --candidate examples/meteora/minimum-deposit.so
 ```
 
-`examples/memo/memo-candidate.so` is a deliberately flawed "upgrade" of SPL Memo. It rejects memos longer than 64 bytes. Its source is in [`examples/memo/candidate-src`](examples/memo/candidate-src/src/lib.rs). Fly catches it because real mainnet users send longer memos.
+Expect **`BREAKING`** and exit code **2**. The demo deliberately introduces a regression. Open the Markdown or JSON report under `reports/`. To run the control, compare the recorded build with itself.
+
+```sh
+npm run fly -- replay examples/meteora/fixtures \
+  --candidate examples/meteora/fixtures/programs/ca7a32627e284798de74eab2c8c3fe5c904c02b282f93a3314d5ad5bc92e5a67.so
+```
+
+The control returns `IDENTICAL` for all three transactions and exits **0**. To use the web interface, run `npm run fly -- serve` and open [localhost](http://127.0.0.1:4477/).
+
+For live tests, see [keys and configuration](#keys-and-configuration) and [`.env.example`](.env.example). The live pool command below uses the same demo build with a fresh selection of events. The selected transactions and replay accuracy can change.
+
+```sh
+npm run fly -- test --pool 73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB \
+  --kind any --scan 100 --limit 10 --rank volume --candidate examples/meteora/minimum-deposit.so
+```
+
+For the shorter commands below, run `npm link` once or replace `fly` with `npm run fly --`.
 
 ## Commands
 
@@ -93,6 +109,14 @@ Each fixture and report row carries its CoinGecko events (kind, USD size, token 
 
 Every run writes `reports/<time>-<program>/report.md` and `report.json`. Fixtures go to `.fly/fixtures/<program>/<slot>-<sig>.json`, with program binaries deduplicated in `.fly/fixtures/programs/`. Commit a fixtures folder and run `fly replay` in CI. See [`.github/workflows/fly.yml`](.github/workflows/fly.yml).
 
+## Hosted version
+
+On Vercel, the browser sends each test and optional build to a single Node function. The function runs the same simulation as the CLI, then removes the temporary build, fixtures and report. Download reports to share them. Bookmarks work in the browser that saved the result, while its site data remains available.
+
+The hosted form accepts builds up to 4 MiB and up to three manually selected slots per test. The production firewall allows six test submissions per IP every five minutes, including examples. The local CLI and server retain their own limits.
+
+To deploy your own instance, import the repository into Vercel. The static output directory is `web`. Configure production secrets from the table below and add an IP rate limit for POST requests in the project firewall before enabling public access. The firewall rule is separate from `vercel.json`. Live pool tests use CoinGecko. Without an archive, live tests use current account state and are approximate.
+
 ## Keys and configuration
 
 Keys stay outside the project. Fly reads environment variables, then `~/.config/fly/env` (or the file at `$FLY_ENV_FILE`). See [`.env.example`](.env.example).
@@ -101,13 +125,15 @@ Keys stay outside the project. Fly reads environment variables, then `~/.config/
 |---|---|
 | `FLY_RPC_URL` | Blocks (`getBlock`). Defaults to the public mainnet RPC, which is rate-limited but works. |
 | `ALCHEMY_API_KEY` or `FLY_ARCHIVE_URL` | **Historical account state** through the Alchemy Solana Account Archive (`getAccountInfo` with `slot`). Needs a paid plan. Coverage starts July 2025. |
-| `COINGECKO_API_KEY` | Super mode, `fly test --pool` and `fly events` (sent as `x-cg-pro-api-key`). Needs the Analyst plan or above. Events start May 2026. Only PumpSwap and Meteora DAMM v2 pools are covered. |
+| `COINGECKO_API_KEY` | Live Super mode, `fly test --pool` and `fly events` (sent as `x-cg-pro-api-key`). Needs the Analyst plan or above. Events start May 2026. Only PumpSwap and Meteora DAMM v2 pools are covered. |
 | `FLY_COINGECKO_URL` | Optional. Points Fly at a different CoinGecko-compatible base URL, for tests or a proxy. |
 
 ### State modes
 
 - **archive** (the default when a key is set): each account is read as of the end of `slot − 1`. This is the state just before the block. Use this for busy programs such as AMMs. A response from a newer slot is rejected. Fly does not silently switch to current state when archive access fails.
-- **latest** (the fallback): the chain's current state. It is fast and needs no key. Lamports are corrected from the transaction's own recorded pre-balances, and accounts the transaction created are dropped. Fly also restores recorded pre-transaction SPL token amounts when the program, mint and owner match. Pool parameters, authorities and other data still come from the current snapshot. A missing account cannot be reconstructed from its balance alone. Latest reads use base64+zstd when supported and fall back to plain base64 on older Node releases or RPC endpoints.
+- **latest** (the fallback): the chain's current state. It is fast and needs no key. Lamports are corrected from the transaction's own recorded pre-balances, and accounts the transaction created are dropped. Fly also restores recorded pre-transaction SPL token amounts when the program, mint and owner match. Other fields, including authorities, can still reflect the current snapshot. A missing account cannot be reconstructed from its balance alone. Latest reads use base64+zstd when supported and fall back to plain base64 on older Node releases or RPC endpoints.
+
+For live Meteora DAMM v2 deposits using latest state, Fly also looks for the preceding finalized swap. It checks the program, pool, price range and both vault balances before restoring the pool price. It can follow one intervening position fee claim. Missing history, ambiguous ordering or mismatched vaults leave the price untouched. This adds up to three RPC requests per eligible transaction. A full archive is still preferable for active pools.
 
 ## Reading the report
 
@@ -159,7 +185,7 @@ Diverged results, stale starting balances, mismatched balance changes, load fail
 4. LiteSVM is loaded with those accounts and programs. Upgradeable programs get their original ProgramData header back (authority and deploy slot) in front of whichever ELF is under test. The clock is warped to the slot, and the epoch start time comes from the epoch's first block. Signature and blockhash checks are off so the original signed transaction can run unchanged. Then the transaction is simulated with the target program swapped for each build.
 5. Results are compared and rendered.
 
-## Known limits (first demo)
+## Known limits
 
 - **CoinGecko coverage.** Liquidity events exist only for PumpSwap and Meteora DAMM v2 pools, from May 2026. An event whose transaction is a version 1 transaction is skipped (see below), and the report lists it.
 - **Order within a slot.** State is taken at the start of the slot. Transactions earlier in the same block are not applied first. The report notes the transaction's position. True replay would apply them in order.
@@ -170,6 +196,10 @@ Diverged results, stale starting balances, mismatched balance changes, load fail
 - **Fixtures are validated** on load (types, addresses, and program files limited to `programs/<sha256>.so` with a matching hash), so fixtures from a pull request can't point Fly at arbitrary files.
 - Excluded from the archive: vote accounts and the `SlotHashes`, `SlotHistory` and `RecentBlockhashes` sysvars. LiteSVM provides its own sysvars.
 
+## What we built for Long Tail
+
+During the December 2026 build window we built the replay CLI and web app, connected CoinGecko pool events to Solana transactions, and added the baseline checks and USD reports. The [Meteora example](examples/meteora/README.md) and [SPL Memo example](examples/memo/candidate-src/src/lib.rs) include deliberately modified builds so the comparisons can be repeated offline.
+
 ## Development
 
 ```sh
@@ -177,6 +207,4 @@ npm test            # unit tests + offline replay of the bundled fixtures
 npm run typecheck
 ```
 
-Source is in `src/`: `capture.ts` (block → fixture), `state.ts` (archive and latest providers), `simulate.ts` (LiteSVM), `compare.ts` (verdicts), `report.ts` (terminal, Markdown and JSON), `coingecko.ts` (events, pool info, ranking), `runner.ts` (the test and replay flows), `server.ts` with `web/index.html` (UI), and `cli.ts`.
-
-This project is separate from the Phoenix trader vault.
+The main modules in `src/` are `capture.ts` (block → fixture), `meteora.ts` (prior swap prices), `state.ts` (archive and latest providers), `simulate.ts` (LiteSVM), `compare.ts` (verdicts), `report.ts` (terminal, Markdown and JSON), `coingecko.ts` (events, pool info, ranking), `runner.ts` (the test and replay flows), `server.ts` with `web/index.html` (UI), and `cli.ts`.

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pc from "picocolors";
 import type { LogDiffLine, TxComparison, Verdict, Fidelity } from "./compare.js";
-import { describeEvent, usd, type MarketEvent } from "./coingecko.js";
+import { credit, describeEvent, usd, type MarketEvent } from "./coingecko.js";
 
 /** How the transactions were chosen, when CoinGecko picked them. */
 export interface ScenarioInfo {
@@ -196,6 +196,7 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   const s = summarize(results, ctx);
   console.log();
   console.log(pc.bold("Fly report"));
+  if (s.market) console.log(pc.dim(`  ${credit.label} · ${credit.url}`));
   if (ctx.scenario) console.log(`  scenarios  ${describeScenario(ctx.scenario)}`);
   console.log(`  program    ${ctx.program}`);
   console.log(`  slots      ${ctx.slots.join(", ")}`);
@@ -276,6 +277,7 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   const s = summarize(results, ctx);
   const out: string[] = [];
   out.push(`# Fly upgrade report`, "");
+  if (s.market) out.push(`[${credit.label}](${credit.url}) · USD figures reflect historical event values. Totals use unrounded amounts.`, "");
   out.push(`| | |`, `|---|---|`);
   if (ctx.scenario) out.push(`| Scenarios | ${md(describeScenario(ctx.scenario))} |`);
   out.push(`| Program | ${code(ctx.program)} |`);
@@ -291,7 +293,15 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   if (Object.keys(s.verdicts).length) out.push(`- Raw candidate verdicts: ${Object.entries(s.verdicts).map(([k, n]) => `**${k}** ${n}`).join(", ")}`);
   if (s.computeUnits) out.push(`- Compute units: ${num(s.computeUnits.baseline)} → ${num(s.computeUnits.candidate)} (${signed(s.computeUnits.delta)}, ${s.computeUnits.pct.toFixed(2)}%)`);
   if (s.market) {
-    out.push(`- Market coverage: **${s.market.events}** real liquidity events moving **${md(usd(s.market.usdTotal))}** (CoinGecko); **${md(usd(s.market.usdTested))}** compared against a candidate`);
+    const m = s.market;
+    const events = (count: number) => count === 1 ? "event" : "events";
+    if (ctx.candidateLabel) {
+      out.push(`- Fly compared **${m.eventsTested} of ${m.events}** selected ${events(m.events)} worth **${md(usd(m.usdTested))}**`);
+      if (m.eventsUntested) out.push(`- Fly excluded ${m.eventsUntested} ${events(m.eventsUntested)} worth ${md(usd(m.usdUntested))}`);
+      if (m.eventsBreaking) out.push(`- The new build rejected **${m.eventsBreaking}** ${events(m.eventsBreaking)} worth **${md(usd(m.usdBreaking))}**`);
+    } else {
+      out.push(`- Selected **${m.events}** liquidity ${events(m.events)} worth **${md(usd(m.usdTotal))}**`);
+    }
     if (ctx.candidateLabel && s.market.usdBehaviorChanged) out.push(`- It changes the outcome of another ${md(usd(s.market.usdBehaviorChanged))} (BEHAVIOR\\_CHANGED)`);
   }
   out.push("");
@@ -394,6 +404,7 @@ export function toJson(ctx: RunContext, results: TxComparison[]) {
     ...ctx,
     startedAt: ctx.startedAt.toISOString(),
     summary,
+    ...(summary.market ? { attribution: credit } : {}),
     explanation: explain(summary, !!ctx.candidateLabel),
     results: results.map((r) => ({ ...r, ...rowStatus(r), baseline: strip(r.baseline), candidate: strip(r.candidate) })),
   };

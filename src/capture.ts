@@ -1,6 +1,7 @@
 /** Pull a block, pick the transactions that touch the program, and snapshot their inputs into fixtures. */
 import { getBase58Decoder, getCompiledTransactionMessageDecoder, getTransactionDecoder } from "@solana/kit";
 import { Rpc } from "./rpc.js";
+import { restoreMeteoraPrice } from "./meteora.js";
 import type { RawAccount, StateProvider } from "./state.js";
 import type { MarketEvent } from "./coingecko.js";
 import {
@@ -194,6 +195,7 @@ export async function captureFixture(params: {
   epochStartTimestamp?: number | null;
   /** The CoinGecko event this tx executed, if the scenario came from a pool. */
   markets?: MarketEvent[];
+  historyRpc?: Rpc;
   fixturesDir: string;
 }): Promise<{ path: string; fx: Fixture }> {
   const { program, block, tx, state, epochSchedule, fixturesDir } = params;
@@ -303,7 +305,9 @@ export async function captureFixture(params: {
   if (state.kind === "latest") {
     const note = alignLamportsToChain(fx);
     if (note) fx.notes.push(note);
-    alignTokenAmounts(fx, tokenBalances(tx.accountKeys, tx.meta.preTokenBalances ?? []));
+    const pre = tokenBalances(tx.accountKeys, tx.meta.preTokenBalances ?? []);
+    alignTokenAmounts(fx, pre);
+    if (params.historyRpc) await restoreMeteoraPrice(fx, pre, params.historyRpc);
   }
   // Re-capturing the same transaction manually must not erase the CoinGecko events a pool run recorded.
   if (!fx.markets) {

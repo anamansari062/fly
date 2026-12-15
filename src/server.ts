@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { isAddress } from "@solana/kit";
 import { type Logger, type RunOutput, findFixtures, parseSlots, poolOptions, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
 import { Rpc } from "./rpc.js";
-import { liquidityEvents, resolvePrograms } from "./coingecko.js";
+import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { dumpProgram } from "./dump.js";
 import { loadFixture, sha256 } from "./fixture.js";
 import { stringify, toJson, toMarkdown, summarize, explain, rowStatus } from "./report.js";
@@ -319,7 +319,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       limit: Math.min(Math.max(1, Math.trunc(Number(b.limit)) || 10), 500),
     });
     const programs = b.resolveProgram ? await resolvePrograms(new Rpc(s.rpcUrl), events) : events.map(() => []);
-    return send(res, 200, { events: events.map((e, i) => ({ ...e, programs: programs[i] })) });
+    return send(res, 200, { attribution: credit, events: events.map((e, i) => ({ ...e, programs: programs[i] })) });
   }
 
   if (req.method === "POST" && url.pathname === "/api/dump") {

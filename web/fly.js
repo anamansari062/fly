@@ -93,7 +93,6 @@ function selectMode(next) {
   const unavailable = automatic && !coinGeckoAvailable;
   $("#mode-" + mode).checked = true;
   $("#unavailable").hidden = !unavailable;
-  $("#test-inputs").hidden = unavailable;
   $("#pool-fields").hidden = !automatic;
   $('label[for="pool"]').hidden = !automatic;
   pool.disabled = !automatic;
@@ -119,7 +118,7 @@ async function loadMode() {
     }
     if (config.coingecko === false) {
       coinGeckoAvailable = false;
-      if (mode === "pool" && !fields.disabled) selectMode(hasInput() ? "pool" : "manual");
+      if (mode === "pool") selectMode("pool");
     }
   } catch {
     // A failed configuration check should not block a test. /api/test reports its own errors.
@@ -204,8 +203,11 @@ dropzone.ondrop = (event) => {
 
 function validate() {
   if (mode === "pool") {
-    if (!coinGeckoAvailable) return null;
     const address = pool.value.trim();
+    if (address && !coinGeckoAvailable && !(savedPool && address === poolSample.pool)) {
+      fieldError(pool, $("#pool-error"), "Live pools need a CoinGecko API key. Clear the form and choose Use example to replay saved deposits.");
+      return null;
+    }
     fieldError(
       pool,
       $("#pool-error"),
@@ -410,14 +412,15 @@ function diffBlock(lines) {
 }
 
 const usdText = (n) =>
-  n > 0 && n < 0.01 ? "<$0.01" : "$" + Number(n).toLocaleString("en-US", { maximumFractionDigits: n < 1 ? 2 : 0 });
+  n > 0 && n < 0.01 ? "<$0.01" : "$" + Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
 const usd = (n) => esc(usdText(n));
 const amount = (side) =>
   `${esc(Number(side.amount).toLocaleString("en-US", { maximumFractionDigits: Number(side.amount) < 1 ? 8 : 4 }))} ${esc(side.symbol ?? short(side.token, 4))}`;
+const marketCredit = '<a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Powered by CoinGecko API</a>';
 function marketBlock(m) {
   return `<div class="market"><span class="pill ${m.kind === "remove" ? "p-warn" : "p-info"}">${m.kind === "remove" ? "withdrawal" : "deposit"}</span>
     <span class="usd">${usd(m.volumeUsd)}</span><span>${amount(m.base)} + ${amount(m.quote)}</span>
-    <span class="meta-line">${esc(m.timestamp)} · by <span class="mono">${esc(m.from ? short(m.from) : "?")}</span>${m.poolName ? ` · ${esc(m.poolName)}` : ""}${m.dex ? ` · ${esc(m.dex)}` : ""} · source: CoinGecko</span></div>`;
+    <span class="meta-line">${esc(m.timestamp)} · by <span class="mono">${esc(m.from ? short(m.from) : "?")}</span>${m.poolName ? ` · ${esc(m.poolName)}` : ""}${m.dex ? ` · ${esc(m.dex)}` : ""} · ${marketCredit}</span></div>`;
 }
 
 function detail(r) {
@@ -516,8 +519,10 @@ function download(result, format) {
 function liquidityHeading(market, compared) {
   const events = market.events === 1 ? "event" : "events";
   return `<div class="liquidity">
-    <h3>Liquidity events</h3><span>${icon("bolt")} via CoinGecko</span>
-    <p><strong>${usd(market.usdTotal)}</strong> selected across ${num(market.events)} ${events}${compared ? ` · <strong>${usd(market.usdTested)}</strong> compared` : ""}</p>
+    <h3>Liquidity events</h3><span>${marketCredit}</span>
+    <p>${compared
+      ? `<strong>${num(market.eventsTested)} of ${num(market.events)}</strong> ${events} compared · <strong>${usd(market.usdTested)}</strong> in historical value`
+      : `<strong>${num(market.events)}</strong> ${events} selected · <strong>${usd(market.usdTotal)}</strong> in historical value`}</p>
   </div>`;
 }
 function transactionLabel(row) {
@@ -559,11 +564,13 @@ function renderReport(result) {
   } else if (!scenario && noMatches) explanation = "No successful calls to this program were found. Try a different slot.";
   else if (s.outcome === "BASELINE" && data.baselineLabel === "current on-chain build")
     explanation = "Fly checked the deployed program against mainnet. Add a .so file to compare a new build.";
-  else if (s.market?.eventsBreaking === 1 && s.breaking === 1 && !s.inconclusive && !s.missed && !s.market.eventsUntested) {
+  else if (s.market?.eventsBreaking === 1 && s.breaking === 1) {
     const event = s.market.largestBreaking;
     const kind = event.kind === "add" ? "deposit" : "withdrawal";
     explanation = `The new build rejected a ${kind} worth ${usdText(event.volumeUsd)} that succeeded on mainnet.`;
-    if (s.fidelity.EXACT === count && count > 1) explanation += ` All ${num(count)} baseline replays matched mainnet exactly.`;
+    const excluded = s.market.eventsUntested;
+    if (excluded) explanation += ` Fly excluded ${num(excluded)} unverified ${excluded === 1 ? "event" : "events"} from the comparison.`;
+    else if (s.fidelity.EXACT === count && count > 1) explanation += ` All ${num(count)} baseline replays matched mainnet exactly.`;
   } else if (!s.market && s.outcome === "BREAKING" && !s.inconclusive && !s.missed) {
     explanation = `${num(s.breaking)} transaction${s.breaking === 1 ? "" : "s"} succeeded with the original build but failed with the new one.`;
   }

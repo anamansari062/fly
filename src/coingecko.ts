@@ -191,7 +191,9 @@ export function selectEvents(events: LiquidityEvent[], opts: { limit: number; ra
   return sorted.slice(0, opts.limit);
 }
 
-export const usd = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+export const credit = { label: "Powered by CoinGecko API", url: "https://www.coingecko.com/en/api" };
+export const usd = (n: number) =>
+  n > 0 && n < 0.01 ? "<$0.01" : `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 
 /** "withdrawal $38,593: 131,587,980.654 PEPE + 187.2589 SOL" */
 export function describeEvent(m: MarketEvent): string {

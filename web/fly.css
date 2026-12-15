@@ -225,7 +225,7 @@ fieldset {
   cursor: wait;
 }
 #unavailable {
-  margin: 0;
+  margin: 0 0 18px;
 }
 .field + .field {
   margin-top: clamp(20px, 3vh, 28px);
@@ -624,6 +624,9 @@ th {
 }
 .market .usd {
   font-weight: 650;
+}
+.market a {
+  display: inline-block;
 }
 .diff {
   max-height: 285px;

@@ -6,7 +6,7 @@ import pc from "picocolors";
 import { isAddress } from "@solana/kit";
 import { type Logger, loadUserEnv, parseSlots, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
 import { explain, printTerminal } from "./report.js";
-import { liquidityEvents, resolvePrograms } from "./coingecko.js";
+import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { Rpc } from "./rpc.js";
 import { dumpProgram } from "./dump.js";
 
@@ -122,8 +122,9 @@ program
       if (!s.coingeckoKey) throw new Error("Set COINGECKO_API_KEY (Analyst plan or above) in ~/.config/fly/env or the environment");
       const events = await liquidityEvents({ apiKey: s.coingeckoKey, pool: o.pool, kind: o.kind === "any" ? undefined : o.kind, minUsd: o.minUsd, limit: o.limit });
       const programs = o.resolveProgram ? await resolvePrograms(new Rpc(s.rpcUrl), events) : events.map(() => []);
-      if (o.json) return console.log(JSON.stringify(events.map((e, i) => ({ ...e, programs: programs[i] })), null, 2));
+      if (o.json) return console.log(JSON.stringify(events.map((e, i) => ({ ...e, programs: programs[i], attribution: credit })), null, 2));
       if (!events.length) return console.log("No events for this pool.");
+      console.log(pc.dim(`${credit.label} · ${credit.url}`));
       console.log(pc.dim("  slot         kind    usd          tx" + (o.resolveProgram ? "                                                                                       top-level programs (suggested --program)" : "")));
       events.forEach((e, i) => {
         console.log(`  ${String(e.slot).padEnd(12)} ${e.kind.padEnd(7)} ${e.volumeUsd.toFixed(2).padStart(11)}  ${e.signature.padEnd(88)}  ${programs[i].join(" ")}`);
@@ -166,7 +167,7 @@ program
   });
 
 function finish(out: Awaited<ReturnType<typeof runTest>>, json: boolean) {
-  if (json) console.log(JSON.stringify({ summary: out.summary, report: out.report }, null, 2));
+  if (json) console.log(JSON.stringify({ summary: out.summary, report: out.report, ...(out.summary.market ? { attribution: credit } : {}) }, null, 2));
   else printTerminal(out.ctx, out.results);
   console.error();
   console.error(pc.dim(`report  ${out.report.md}`));

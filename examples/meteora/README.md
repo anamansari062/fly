@@ -16,6 +16,8 @@ Fly runs both programs locally on three recorded PSTR / WBTC deposits. The basel
 
 ## How the sample was captured
 
+[Powered by CoinGecko API](https://www.coingecko.com/en/api)
+
 CoinGecko supplied the deposit events and historical USD values for Meteora DAMM v2 pool `73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB`. The fixtures contain the original signed mainnet transactions, transaction metadata and deployed program binaries. The replay computes a new result each time.
 
 These are selected deposits with reconstructed inputs. Fly restored pre-transaction lamports and SPL amounts from transaction metadata. For each deposit, the pool's square-root price came from the last preceding swap for this pool. The swap signature is in each fixture’s notes. The transaction at slot 481605884 between the second swap and deposit only claimed position fees. Both vault balances were checked against their latest preceding recorded balances.

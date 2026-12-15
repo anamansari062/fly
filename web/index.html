@@ -33,8 +33,7 @@
           </div>
 
           <p class="hint" id="unavailable" role="status" hidden>
-            Super mode needs a CoinGecko key. Set <code>COINGECKO_API_KEY</code> on the Fly server and restart it, or choose
-            Manual to enter slots.
+            Use the saved example without a key. For live pools, set <code>COINGECKO_API_KEY</code> and restart Fly.
           </p>
           <div id="test-inputs">
             <div class="field">
@@ -56,7 +55,7 @@
                   placeholder="PumpSwap or Meteora DAMM v2"
                 />
                 <p class="hint" id="pool-hint">
-                  Fly ranks up to 100 recent deposits and withdrawals by USD value and tests the largest 10.
+                  Fly scans up to 100 recent deposits and withdrawals and tests the 10 largest by USD value.
                 </p>
                 <p class="error" id="pool-error" hidden></p>
               </div>

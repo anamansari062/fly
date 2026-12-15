@@ -45,6 +45,20 @@ test("both public examples replay bundled fixtures and detect their regression",
   }
 });
 
+test("the saved Meteora report attributes historical amounts and separates rejected value", async () => {
+  const response = await submit({ mode: "pool", sample: "1", build: "sample" });
+  const { data, markdown } = JSON.parse((await response.text()).trim().split("\n").at(-1)!);
+  assert.equal(data.attribution.url, "https://www.coingecko.com/en/api");
+  assert.ok(markdown.includes(`[Powered by CoinGecko API](${data.attribution.url})`));
+  assert.equal(data.summary.market.eventsTested, 3);
+  assert.equal(data.summary.market.eventsBreaking, 1);
+  assert.equal(data.summary.market.usdTested.toFixed(2), "184.06");
+  assert.equal(data.summary.market.usdBreaking.toFixed(2), "31.56");
+  assert.ok(markdown.includes("$184.06") && markdown.includes("$31.56"));
+  const manual = await report({ mode: "manual", sample: "1", build: "sample" });
+  assert.equal(manual.attribution, undefined);
+});
+
 test("uploaded builds run with the requested example in a single request", async () => {
   const build = new File([readFileSync("examples/memo/memo-candidate.so")], "candidate.so");
   const data = await report({ mode: "manual", sample: "1", build });

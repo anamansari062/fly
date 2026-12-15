@@ -208,6 +208,7 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
           epochSchedule,
           epochStartTimestamp: epochStarts.get(epoch),
           markets: market?.get(tx.signature),
+          historyRpc: rpc,
           fixturesDir,
         });
         log("step", `slot ${slot}: ${tx.signature.slice(0, 16)}… replaying`);
