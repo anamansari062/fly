@@ -1,0 +1,17 @@
+diff --git a/programs/cp-amm/src/instructions/ix_add_liquidity.rs b/programs/cp-amm/src/instructions/ix_add_liquidity.rs
+index 6c1e017..6ba7da7 100644
+--- a/programs/cp-amm/src/instructions/ix_add_liquidity.rs
++++ b/programs/cp-amm/src/instructions/ix_add_liquidity.rs
+@@ -112,6 +112,12 @@ pub fn handle_add_liquidity(
+         PoolError::AmountIsZero
+     );
+ 
++    // Fly demo only. This fixed minimum mistakenly ignores each mint's decimals.
++    if token_b_amount < 40_000 {
++        msg!("Deposit below minimum of 40000 raw token B units");
++        return err!(PoolError::InvalidInput);
++    }
++
+     pool.apply_add_liquidity(
+         &mut position,
+         liquidity_delta,

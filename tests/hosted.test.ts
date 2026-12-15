@@ -1,0 +1,53 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { POST } from "../api/run.js";
+import { GET } from "../api/config.js";
+
+const origin = "https://fly.example";
+function submit(fields: Record<string, string | File>, from = origin) {
+  const body = new FormData();
+  for (const [name, value] of Object.entries(fields)) body.set(name, value);
+  return POST(new Request(origin + "/api/run", {
+    method: "POST", headers: { origin: from, "x-fly-test": "1" }, body,
+  }));
+}
+async function report(fields: Record<string, string | File>) {
+  const response = await submit(fields);
+  assert.equal(response.status, 200);
+  const result = JSON.parse((await response.text()).trim().split("\n").at(-1)!);
+  assert.equal(result.type, "done");
+  assert.ok(result.markdown);
+  assert.ok(!JSON.stringify(result).includes(process.cwd()));
+  return result.data;
+}
+
+test("public config contains only capabilities and the revision", async () => {
+  const config = await GET().json();
+  assert.equal(config.hosted, true);
+  assert.ok(Object.keys(config).every(k => ["coingecko", "archive", "hosted", "revision"].includes(k)));
+});
+
+test("public endpoint rejects cross-origin requests, paths, invalid builds and excessive slots", async () => {
+  assert.equal((await submit({ mode: "manual" }, "https://other.example")).status, 403);
+  assert.equal((await submit({ mode: "pool", sample: "1", build: "../file.so" })).status, 400);
+  assert.equal((await submit({ mode: "manual", sample: "1", build: new File(["bad"], "bad.so") })).status, 400);
+  assert.equal((await submit({ mode: "manual", program: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", slots: "1-4" })).status, 400);
+  assert.equal((await submit({ mode: "pool", pool: "bad" })).status, 400);
+});
+
+test("both public examples replay bundled fixtures and detect their regression", async () => {
+  for (const mode of ["pool", "manual"]) {
+    const data = await report({ mode, sample: "1", build: "sample" });
+    assert.equal(data.summary.outcome, "BREAKING");
+    assert.equal(data.summary.fidelity.EXACT, mode === "pool" ? 3 : 4);
+    assert.equal(data.summary.breaking, 1);
+  }
+});
+
+test("uploaded builds run with the requested example in a single request", async () => {
+  const build = new File([readFileSync("examples/memo/memo-candidate.so")], "candidate.so");
+  const data = await report({ mode: "manual", sample: "1", build });
+  assert.equal(data.summary.outcome, "BREAKING");
+  assert.match(data.candidateLabel, /^upload\.so/);
+});

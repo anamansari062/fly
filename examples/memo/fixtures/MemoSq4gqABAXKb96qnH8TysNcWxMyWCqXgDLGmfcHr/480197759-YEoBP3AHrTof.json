@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-11T12:11:57.071Z",
+  "program": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+  "slot": 480197759,
+  "signature": "YEoBP3AHrTofTXqqhBE1WUdzz2Eu9V2Y9Zeyq9zd7BLJo4vfmzGYgGN5KxpV9DfiQN2Cs8sUZx1ydoup382HYMm",
+  "blockTime": 1796991112,
+  "state": {
+    "kind": "latest",
+    "source": "LATEST state (not historical) from https://api.mainnet-beta.solana.com/"
+  },
+  "clock": {
+    "slot": 480197759,
+    "epoch": 1111,
+    "leaderScheduleEpoch": 1112,
+    "unixTimestamp": 1796991112,
+    "epochStartTimestamp": 1796991112
+  },
+  "transaction": "AhrwN6j1fiffIsTEU+49cmNnDl0OVRUkjKzvBRz2jzZO7mAvTVLBH9PIP/SRftULQ0nrqAPNiRgNebLtoHivTQDMTwGt2pDTe+g4A0svO18QPpohCSnJHNgLeTVF4eprpj65kMb7Z5qeDm44YW8R+bAJgj6BU9qsw9HE+mK53yMHAgEFCQqOwa+MZniugDD6ZEoRml7QM8pPd5e/VAa9T8poA1hFNXTVOh80XcYEBONne5nHizqEvYhUdB4vdhXv2YBcxsoftcZ2P6Ela1BKfzGmYQrOje/MCY/orQqA8IIaKDQ4xTB4kAVd5rANKXkAeYE9ZytSZfFYOUIPeB5oUCOnsD+VAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACMlyWPTiSJ8bs9ECkUjg2DC1oTmdr/EIQEjnvY2+n4WZ9/UiOJxcN03P427rAv1mwlcSur7FebhEwmz2A2Dq7yBUpTWpkpIQZNJOhxYNo4fHw1td28kruB5B+oQEEFRI0G3fbh12Whk9nL4UbO63msHLSF7V9bN5E6jPWFfv8AqQjPraaWnj24WN+2+9UmHCBsx+WxwQ2xIL2zD9DrLWY0BQUGAAMBBgQIAQEIBAIGAwAKDAAiRwEsAAAACQgEAwYCAQoMACJHASwAAAAJCAMDAAEBCQcAJmlkbGVnYW1lcyB3aW4gNmIxYmU4ODdiYWRkNTFkNjBlYTc1OGVh",
+  "accountKeys": [
+    "iDLEb1tSAq8EB5ZT8LEVzDveuVwCL6X8BSHXFwTYTbr",
+    "4bfwGP36vBLGxQrpssVnstDP4h3KESPBEDPE3z2R3MB7",
+    "38nQHuHkeCbrZjtDw2DSvhwKzXh6SKGu42nJgMQ1TPfa",
+    "4GDCMAtN3ur7LdTTucs4MFMjciTYowxXS3wvYHLHo9yv",
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "BjcRmwm8e25RgjkyaFE56fc7bxRgGPw96JUkXRJFEroT",
+    "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+  ],
+  "onchain": {
+    "err": null,
+    "computeUnits": 29075,
+    "logs": [
+      "Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL invoke [1]",
+      "Program log: CreateIdempotent",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 179 of 994572 compute units",
+      "Program return: TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA pQAAAAAAAAA=",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program 11111111111111111111111111111111 invoke [2]",
+      "Program 11111111111111111111111111111111 success",
+      "Program log: Initialize the associated token account",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 37 of 989483 compute units",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 233 of 987021 compute units",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL consumed 13516 of 1000000 compute units",
+      "Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL success",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 105 of 986484 compute units",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 105 of 986379 compute units",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 118 of 986274 compute units",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr invoke [1]",
+      "Program log: Memo (len 38): \"idlegames win 6b1be887badd51d60ea758ea\"",
+      "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr consumed 15231 of 986156 compute units",
+      "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr success"
+    ],
+    "fee": 10000,
+    "preBalances": [
+      "1858211618",
+      "0",
+      "1488440",
+      "0",
+      "1",
+      "3389712899",
+      "6461600",
+      "525021236",
+      "261230698"
+    ],
+    "postBalances": [
+      "1858201618",
+      "0",
+      "1488440",
+      "0",
+      "1",
+      "3389712899",
+      "6461600",
+      "525021236",
+      "261230698"
+    ]
+  },
+  "accounts": [
+    {
+      "address": "iDLEb1tSAq8EB5ZT8LEVzDveuVwCL6X8BSHXFwTYTbr",
+      "lamports": "1858211618",
+      "owner": "11111111111111111111111111111111",
+      "executable": false,
+      "rentEpoch": "18446744073709551615",
+      "data": ""
+    },
+    {
+      "address": "38nQHuHkeCbrZjtDw2DSvhwKzXh6SKGu42nJgMQ1TPfa",
+      "lamports": "1488440",
+      "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "executable": false,
+      "rentEpoch": "18446744073709551615",
+      "data": "n39SI4nFw3Tc/jbusC/WbCVxK6vsV5uETCbPYDYOrvIKjsGvjGZ4roAw+mRKEZpe0DPKT3eXv1QGvU/KaANYRdjLX6HovwEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "address": "BjcRmwm8e25RgjkyaFE56fc7bxRgGPw96JUkXRJFEroT",
+      "lamports": "6461600",
+      "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "executable": false,
+      "rentEpoch": "18446744073709551615",
+      "data": "AAAAAH6QyOf8fvfZCivWjPNPGW+GTh4Rk5GT7HsF3MAZDsZNlZdYAc8Xx4oJAQAAAAB+kMjn/H732Qor1ozzTxlvhk4eEZORk+x7BdzAGQ7GTQ=="
+    }
+  ],
+  "programs": [
+    {
+      "programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "loader": "BPFLoader2111111111111111111111111111111111",
+      "sha256": "6804554e69fd3a58caa191dc4a58f4c67223d30ca28ab8987f39fc18d2f7374d",
+      "file": "../programs/6804554e69fd3a58caa191dc4a58f4c67223d30ca28ab8987f39fc18d2f7374d.so",
+      "bytes": 105032
+    },
+    {
+      "programId": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+      "loader": "BPFLoader2111111111111111111111111111111111",
+      "sha256": "f520eaf096361abbb9639ea4dc3e5388a87b9330e121f476607b87c46ef67954",
+      "file": "../programs/f520eaf096361abbb9639ea4dc3e5388a87b9330e121f476607b87c46ef67954.so",
+      "bytes": 74800
+    },
+    {
+      "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "loader": "BPFLoaderUpgradeab1e11111111111111111111111",
+      "sha256": "8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697",
+      "file": "../programs/8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697.so",
+      "bytes": 108600
+    }
+  ],
+  "notes": [
+    "Account state is the chain's LATEST state, not the state before this slot. Divergence from on-chain results is expected for busy accounts.",
+    "State is taken at the start of slot 480197759; this tx was #195 in the block, so earlier txs in the same slot are not applied.",
+    "Latest state: lamports of 1 account(s) set to the chain's recorded pre-transaction balance. Account data is still the latest and was not verified."
+  ]
+}

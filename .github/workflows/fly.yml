@@ -1,0 +1,26 @@
+name: fly
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  upgrade-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      # The bundled, deliberately broken build must trigger a regression (exit 2).
+      - name: Replay fixtures
+        run: |
+          status=0
+          npm run fly -- replay examples/memo/fixtures --candidate examples/memo/memo-candidate.so || status=$?
+          test "$status" -eq 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: fly-report, path: reports/ }

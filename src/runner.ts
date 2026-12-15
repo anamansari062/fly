@@ -1,0 +1,440 @@
+/** The pipeline shared by the CLI and the web UI: capture → run baseline & candidate → compare → report. */
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { isAddress } from "@solana/kit";
+import { Rpc } from "./rpc.js";
+import { ArchiveState, LatestState, type StateProvider } from "./state.js";
+import { type EpochSchedule, captureFixture, epochOf, epochStartTime, fetchBlock } from "./capture.js";
+import { type Fixture, loadFixture, sha256 } from "./fixture.js";
+import { baselineElf, runFixture } from "./simulate.js";
+import { type TxComparison, compare } from "./compare.js";
+import { type RunContext, type ScenarioInfo, rowStatus, summarize, writeReports } from "./report.js";
+import { type MarketEvent, type Rank, liquidityEvents, poolInfo, selectEvents, toMarketEvent, usd } from "./coingecko.js";
+
+export const PUBLIC_RPC = "https://api.mainnet-beta.solana.com";
+
+export type Logger = (level: "info" | "warn" | "step", msg: string) => void;
+
+/** Load keys from a file outside the project: $FLY_ENV_FILE or ~/.config/fly/env. Real env vars win. */
+export function loadUserEnv() {
+  const file = process.env.FLY_ENV_FILE ?? join(homedir(), ".config", "fly", "env");
+  if (!existsSync(file)) return;
+  for (const raw of readFileSync(file, "utf8").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = line.match(/^(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*)$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  }
+}
+
+export interface Settings {
+  rpcUrl: string;
+  archiveUrl: string | null;
+  coingeckoKey: string | null;
+}
+
+export function settings(overrides: { rpc?: string } = {}): Settings {
+  const alchemy = process.env.ALCHEMY_API_KEY;
+  return {
+    rpcUrl: overrides.rpc || process.env.FLY_RPC_URL || PUBLIC_RPC,
+    archiveUrl: process.env.FLY_ARCHIVE_URL || (alchemy ? `https://solana-mainnet.g.alchemy.com/v2/${alchemy}` : null),
+    coingeckoKey: process.env.COINGECKO_API_KEY || null,
+  };
+}
+
+export type StateMode = "auto" | "archive" | "latest";
+
+export function stateProvider(mode: StateMode, s: Settings, log: Logger): StateProvider {
+  if (mode === "archive" || (mode === "auto" && s.archiveUrl)) {
+    if (!s.archiveUrl) throw new Error("--state archive needs ALCHEMY_API_KEY or FLY_ARCHIVE_URL (see .env.example)");
+    return new ArchiveState(new Rpc(s.archiveUrl, "archive"));
+  }
+  if (mode === "auto") log("warn", "No archive provider configured: using LATEST account state. Results are approximate; set ALCHEMY_API_KEY for historical state.");
+  return new LatestState(new Rpc(s.rpcUrl, "rpc"));
+}
+
+export function readElf(path: string, what: string): Uint8Array {
+  const p = resolve(path);
+  if (!existsSync(p)) throw new Error(`${what}: ${path} not found`);
+  const b = new Uint8Array(readFileSync(p));
+  if (b.length < 4 || b[0] !== 0x7f || b[1] !== 0x45 || b[2] !== 0x4c || b[3] !== 0x46) throw new Error(`${what}: ${path} is not an ELF (.so) file`);
+  return b;
+}
+
+function toSlot(text: string): number {
+  const n = Number(text);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`Slot out of range: ${text}`);
+  return n;
+}
+
+export function parseSlots(input: string | string[]): number[] {
+  const parts = (Array.isArray(input) ? input : [input]).flatMap((s) => s.split(/[\s,]+/)).filter(Boolean);
+  const out: number[] = [];
+  for (const p of parts) {
+    const range = p.match(/^(\d+)-(\d+)$/);
+    if (range) {
+      const [a, b] = [toSlot(range[1]), toSlot(range[2])];
+      if (b < a || b - a + 1 > 50) throw new Error(`Slot range ${p}: must be ascending and at most 50 slots`);
+      for (let s = a; s <= b; s++) out.push(s);
+    } else if (/^\d+$/.test(p)) out.push(toSlot(p));
+    else throw new Error(`Not a slot number: ${p}`);
+  }
+  if (!out.length) throw new Error("Give at least one slot");
+  return [...new Set(out)];
+}
+
+export interface Build {
+  label: string;
+  elf: Uint8Array;
+}
+
+export function buildFromFile(path: string | undefined, what: string): Build | null {
+  if (!path) return null;
+  const elf = readElf(path, what);
+  return { label: `${basename(path)} (sha256 ${sha256(elf).slice(0, 12)}…)`, elf };
+}
+
+/** Run baseline (+ candidate) for one fixture and compare. */
+export function evaluateFixture(fx: Fixture, fixtureDir: string, fixtureFile: string, baseline: Build | null, candidate: Build | null): TxComparison {
+  const baseElf = baseline?.elf ?? baselineElf(fx, fixtureDir);
+  const base = runFixture(fx, fixtureDir, baseElf, "baseline");
+  const cand = candidate ? runFixture(fx, fixtureDir, candidate.elf, "candidate") : null;
+  return compare(fx, fixtureFile, base, cand);
+}
+
+export interface TestOptions {
+  program: string;
+  slots: number[];
+  signatures?: string[];
+  candidate?: string;
+  baseline?: string;
+  maxTx?: number;
+  includeFailed?: boolean;
+  state?: StateMode;
+  rpc?: string;
+  fixturesDir?: string;
+  outDir?: string;
+}
+
+export interface RunOutput {
+  ctx: RunContext;
+  results: TxComparison[];
+  summary: ReturnType<typeof summarize>;
+  report: { dir: string; md: string; json: string };
+}
+
+/** One block to test: either up to maxTx program transactions, or exactly the listed signatures. */
+interface Target {
+  slot: number;
+  signatures?: string[];
+  /** CoinGecko events per signature, attached to the fixture and the report row. */
+  market?: Map<string, MarketEvent[]>;
+}
+
+interface CoreOptions {
+  program: string;
+  targets: Target[];
+  candidate?: string;
+  baseline?: string;
+  maxTx: number;
+  includeFailed?: boolean;
+  state?: StateMode;
+  rpc?: string;
+  fixturesDir?: string;
+  outDir?: string;
+  scenario?: ScenarioInfo;
+}
+
+async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
+  if (!isAddress(opts.program)) throw new Error(`Not a valid program id: ${opts.program}`);
+  if (!opts.targets.length) throw new Error("Nothing to test");
+  const s = settings({ rpc: opts.rpc });
+  const rpc = new Rpc(s.rpcUrl);
+  const state = stateProvider(opts.state ?? "auto", s, log);
+  const candidate = buildFromFile(opts.candidate, "--candidate");
+  const baseline = buildFromFile(opts.baseline, "--baseline");
+  const fixturesDir = resolve(opts.fixturesDir ?? ".fly/fixtures");
+  const startedAt = new Date();
+  const slots = opts.targets.map((t) => t.slot);
+
+  log("info", `blocks from ${rpc.displayUrl}`);
+  log("info", `state: ${state.describe(slots[0])}`);
+  const es: any = await rpc.call("getEpochSchedule", []);
+  const epochSchedule: EpochSchedule = { slotsPerEpoch: es.slotsPerEpoch, firstNormalEpoch: es.firstNormalEpoch, firstNormalSlot: es.firstNormalSlot };
+
+  const results: TxComparison[] = [];
+  const skipped: RunContext["skipped"] = [];
+  const epochStarts = new Map<number, number | null>();
+  const requested = new Map<string, number>();
+  const located = new Set<string>();
+  for (const { slot, signatures, market } of opts.targets) {
+    for (const sig of signatures ?? []) requested.set(sig, slot);
+    log("step", `slot ${slot}: fetching block`);
+    let block;
+    try {
+      block = await fetchBlock(rpc, slot, opts.program, { signatures, includeFailed: opts.includeFailed });
+    } catch (e) {
+      for (const sig of signatures?.length ? signatures : [undefined]) {
+        if (sig) located.add(sig); // already accounted for by the RPC error
+        skipped.push({ slot, incomplete: true, signature: sig, reason: (e as Error).message });
+      }
+      log("warn", `slot ${slot}: ${(e as Error).message}`);
+      continue;
+    }
+    for (const k of block.skipped) skipped.push({ slot, ...(signatures?.length ? { incomplete: true } : {}), ...k });
+    const picked = signatures?.length ? block.matched : block.matched.slice(0, opts.maxTx);
+    log("info", `slot ${slot}: ${block.totalTxs} txs in block, ${block.matched.length} ${signatures?.length ? "requested" : "call the program"}, testing ${picked.length}`);
+    if (signatures?.length) {
+      // A signature may belong to any one of the requested manual slots.
+      for (const tx of [...block.matched, ...block.skipped]) located.add(tx.signature);
+    } else {
+      if (block.matched.length > picked.length) {
+        skipped.push({ slot, reason: `${block.matched.length - picked.length} more matching tx(s) not tested (raise --max-tx)` });
+      }
+      if (!picked.length) skipped.push({ slot, reason: "no testable transaction for this program in the block" });
+    }
+
+    for (const tx of picked) {
+      log("step", `slot ${slot}: ${tx.signature.slice(0, 16)}… snapshot ${tx.accountKeys.length} accounts`);
+      try {
+        const epoch = epochOf(slot, epochSchedule);
+        if (!epochStarts.has(epoch)) epochStarts.set(epoch, await epochStartTime(rpc, slot, epochSchedule));
+        const { path, fx } = await captureFixture({
+          program: opts.program,
+          block,
+          tx,
+          state,
+          epochSchedule,
+          epochStartTimestamp: epochStarts.get(epoch),
+          markets: market?.get(tx.signature),
+          fixturesDir,
+        });
+        log("step", `slot ${slot}: ${tx.signature.slice(0, 16)}… replaying`);
+        const r = evaluateFixture(fx, resolve(path, ".."), path, baseline, candidate);
+        results.push(r);
+        const { comparison } = rowStatus(r);
+        log("info", `slot ${slot}: ${tx.signature.slice(0, 16)}… fidelity ${r.fidelity.verdict}${comparison ? `, verdict ${comparison}` : ""}`);
+      } catch (e) {
+        skipped.push({ slot, incomplete: true, signature: tx.signature, reason: (e as Error).message });
+        log("warn", `slot ${slot}: ${tx.signature.slice(0, 16)}… ${(e as Error).message}`);
+      }
+    }
+  }
+
+  for (const [signature, slot] of requested) {
+    if (!located.has(signature)) skipped.push({
+      slot, signature, incomplete: true, reason: `not found in the requested slots as a call to ${opts.program.slice(0, 8)}…`,
+    });
+  }
+  const ctx: RunContext = {
+    program: opts.program,
+    slots,
+    baselineLabel: baseline?.label ?? (state.kind === "archive" ? "on-chain build before each slot" : "current on-chain build"),
+    candidateLabel: candidate?.label ?? null,
+    stateSource: state.describe(slots[0]).replace(/slot \d+/, "slot − 1"),
+    ...(opts.scenario ? { scenario: opts.scenario } : {}),
+    skipped,
+    startedAt,
+  };
+  const report = writeReports(resolve(opts.outDir ?? "reports"), ctx, results);
+  return { ctx, results, summary: summarize(results, ctx), report };
+}
+
+/** Test a program on chosen slots (optionally only some transactions in them). */
+export async function runTest(opts: TestOptions, log: Logger): Promise<RunOutput> {
+  const targets = opts.slots.map((slot) => ({ slot, signatures: opts.signatures?.length ? opts.signatures : undefined }));
+  return runTargets({ ...opts, targets, maxTx: opts.maxTx ?? 3 }, log);
+}
+
+export interface PoolTestOptions {
+  pool: string;
+  network?: string;
+  /** Which events: withdrawals (default), deposits, or both. */
+  kind?: "remove" | "add" | "any";
+  minUsd?: number;
+  /** How many events to test. */
+  limit?: number;
+  /** How many recent events to fetch before ranking. */
+  scan?: number;
+  rank?: Rank;
+  /** Override the program under test (default: the pool account's owner). */
+  program?: string;
+  candidate?: string;
+  baseline?: string;
+  state?: StateMode;
+  rpc?: string;
+  fixturesDir?: string;
+  outDir?: string;
+}
+
+/**
+ * Shared by the CLI and the web API: explicit values must be valid (no silent defaults or clamping);
+ * only omitted values get defaults.
+ */
+export function poolOptions(o: Pick<PoolTestOptions, "pool" | "program" | "kind" | "minUsd" | "limit" | "scan" | "rank">) {
+  if (!isAddress(o.pool)) throw new Error(`Not a valid pool address: ${o.pool}`);
+  if (o.program !== undefined && !isAddress(o.program)) throw new Error(`Not a valid program id: ${o.program}`);
+  const kind = o.kind ?? "remove";
+  if (!["remove", "add", "any"].includes(kind)) throw new Error(`--kind must be remove, add or any (got ${kind})`);
+  const rank: Rank = o.rank ?? "volume";
+  if (!["volume", "recent"].includes(rank)) throw new Error(`--rank must be volume or recent (got ${rank})`);
+  if (o.minUsd !== undefined && !(Number.isFinite(o.minUsd) && o.minUsd > 0)) throw new Error(`--min-usd must be a positive number (got ${o.minUsd})`);
+  const limit = o.limit ?? 10;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error(`--limit must be an integer from 1 to 50 (got ${o.limit})`);
+  const scan = o.scan ?? Math.max(100, limit);
+  if (!Number.isSafeInteger(scan) || scan < limit || scan > 500) throw new Error(`--scan must be an integer from --limit (${limit}) to 500 (got ${o.scan})`);
+  return { kind, rank, minUsd: o.minUsd, limit, scan };
+}
+
+/** The pool account's owner is the AMM program that executes its liquidity events. */
+async function poolProgram(rpc: Rpc, pool: string): Promise<string> {
+  const res = await rpc.call("getAccountInfo", [pool, { encoding: "base64", dataSlice: { offset: 0, length: 0 }, commitment: "confirmed" }]);
+  const owner = res?.value?.owner;
+  if (!owner) throw new Error(`Pool ${pool} not found on chain; pass --program explicitly`);
+  return owner;
+}
+
+/**
+ * CoinGecko-driven test: fetch the pool's real liquidity events, rank them (biggest first), and replay
+ * each event's exact transaction against the baseline and candidate builds of the pool's program.
+ */
+export async function runPoolTest(opts: PoolTestOptions, log: Logger): Promise<RunOutput> {
+  const { kind, rank, limit, scan } = poolOptions(opts);
+  const s = settings({ rpc: opts.rpc });
+  if (!s.coingeckoKey) throw new Error("Set COINGECKO_API_KEY (Analyst plan or above) in ~/.config/fly/env or the environment");
+
+  log("step", `CoinGecko: fetching up to ${scan} ${kind === "any" ? "liquidity" : kind === "remove" ? "withdrawal" : "deposit"} events for pool ${opts.pool}`);
+  const [events, pool] = await Promise.all([
+    liquidityEvents({ apiKey: s.coingeckoKey, pool: opts.pool, network: opts.network, kind: kind === "any" ? undefined : kind, minUsd: opts.minUsd, limit: scan }),
+    poolInfo(s.coingeckoKey, opts.pool, opts.network),
+  ]);
+  const chosen = selectEvents(events, { limit, rank });
+  if (!chosen.length) throw new Error(`CoinGecko returned no ${kind === "any" ? "" : `${kind} `}events for this pool${opts.minUsd ? ` above $${opts.minUsd}` : ""}`);
+  const usdSelected = chosen.reduce((sum, e) => sum + e.volumeUsd, 0);
+  log("info", `CoinGecko: ${events.length} event${events.length === 1 ? "" : "s"} fetched${pool.name ? ` for ${pool.name}` : ""}; testing the ${chosen.length} ${rank === "volume" ? "largest" : "most recent"} (${usd(usdSelected)} total)`);
+
+  const program = opts.program ?? (await poolProgram(new Rpc(s.rpcUrl), opts.pool));
+  log("info", `program under test: ${program}${opts.program ? "" : " (owner of the pool account)"}${pool.dex ? ` · ${pool.dex}` : ""}`);
+
+  // Group events by slot, keeping the ranking order of each slot's first event.
+  const bySlot = new Map<number, Target>();
+  for (const e of chosen) {
+    const t = bySlot.get(e.slot) ?? { slot: e.slot, signatures: [], market: new Map<string, MarketEvent[]>() };
+    // Several events can share one transaction: replay it once, keep every event.
+    const list = t.market!.get(e.signature);
+    if (list) list.push(toMarketEvent(e, pool));
+    else {
+      t.signatures!.push(e.signature);
+      t.market!.set(e.signature, [toMarketEvent(e, pool)]);
+    }
+    bySlot.set(e.slot, t);
+  }
+
+  return runTargets(
+    {
+      program,
+      targets: [...bySlot.values()],
+      candidate: opts.candidate,
+      baseline: opts.baseline,
+      maxTx: limit,
+      includeFailed: true, // CoinGecko lists executed events; never filter them out
+      state: opts.state,
+      rpc: opts.rpc,
+      fixturesDir: opts.fixturesDir,
+      outDir: opts.outDir,
+      scenario: {
+        source: "coingecko",
+        pool: opts.pool,
+        poolName: pool.name,
+        dex: pool.dex,
+        kind,
+        minUsd: opts.minUsd ?? null,
+        rank,
+        eventsFetched: events.length,
+        eventsSelected: chosen.length,
+        usdSelected,
+      },
+    },
+    log,
+  );
+}
+
+/** Expand fixture arguments: files, or directories searched recursively for *.json fixtures. */
+export function findFixtures(inputs: string[]): string[] {
+  const out: string[] = [];
+  const walk = (p: string) => {
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) return; // never follow links out of the fixture tree
+    if (st.isDirectory()) {
+      for (const e of readdirSync(p)) if (e !== "programs") walk(join(p, e));
+    } else if (p.endsWith(".json")) out.push(resolve(p));
+  };
+  for (const i of inputs) {
+    if (!existsSync(i)) throw new Error(`${i} not found`);
+    walk(realpathSync(i));
+  }
+  // Overlapping inputs (a folder plus a file inside it) must not replay, or count, a fixture twice.
+  return [...new Set(out)].sort();
+}
+
+export interface ReplayOptions {
+  fixtures: string[];
+  /** Only replay fixtures for this program. Required when builds are overridden and fixtures span several programs. */
+  program?: string;
+  candidate?: string;
+  baseline?: string;
+  outDir?: string;
+}
+
+export async function runReplay(opts: ReplayOptions, log: Logger): Promise<RunOutput> {
+  if (opts.program && !isAddress(opts.program)) throw new Error(`Not a valid program id: ${opts.program}`);
+  const files = findFixtures(opts.fixtures);
+  if (!files.length) throw new Error("No fixture files found");
+  const candidate = buildFromFile(opts.candidate, "--candidate");
+  const baseline = buildFromFile(opts.baseline, "--baseline");
+
+  // A build override replaces whatever program each fixture targets, so it only makes sense for one program.
+  const loaded: { file: string; fx?: Fixture; dir?: string; error?: string }[] = files.map((file) => {
+    try {
+      return { file, ...loadFixture(file) };
+    } catch (e) {
+      return { file, error: (e as Error).message };
+    }
+  });
+  const selected = loaded.filter((l) => !l.fx || !opts.program || l.fx.program === opts.program);
+  const targets = new Set(selected.flatMap((l) => (l.fx ? [l.fx.program] : [])));
+  if ((candidate || baseline) && targets.size > 1) {
+    throw new Error(
+      `These fixtures cover ${targets.size} programs (${[...targets].map((t) => t.slice(0, 8)).join(", ")}…); a --candidate/--baseline build would replace all of them. Pass --program <id> or point at one program's fixture folder.`,
+    );
+  }
+  const results: TxComparison[] = [];
+  const skipped: RunContext["skipped"] = [];
+  const programs = new Set<string>();
+  const kinds = new Set<string>();
+  for (const l of selected) {
+    const fx = l.fx;
+    try {
+      if (!fx) throw new Error(l.error);
+      programs.add(fx.program);
+      kinds.add(fx.state.kind);
+      log("step", `replaying ${fx.slot} ${fx.signature.slice(0, 16)}…`);
+      results.push(evaluateFixture(fx, l.dir!, l.file, baseline, candidate));
+    } catch (e) {
+      skipped.push({ incomplete: true, slot: fx?.slot ?? 0, signature: fx?.signature, reason: `${basename(l.file)}: ${(e as Error).message}` });
+      log("warn", `${basename(l.file)}: ${(e as Error).message}`);
+    }
+  }
+  const ctx: RunContext = {
+    program: [...programs].join(", "),
+    slots: [...new Set(results.map((r) => r.slot))],
+    baselineLabel: baseline?.label ?? "build recorded in each fixture",
+    candidateLabel: candidate?.label ?? null,
+    stateSource: `fixtures (${[...kinds].join(", ")} state), offline`,
+    skipped,
+    startedAt: new Date(),
+  };
+  const report = writeReports(resolve(opts.outDir ?? "reports"), ctx, results);
+  return { ctx, results, summary: summarize(results, ctx), report };
+}

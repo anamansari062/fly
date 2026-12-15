@@ -1,0 +1,12 @@
+node_modules/
+.env*
+!.env.example
+.vercel/
+reports/
+.fly/
+pitch/
+*-keypair.json
+*.pem
+*.key
+.DS_Store
+examples/memo/candidate-src/target/

@@ -1,0 +1,11 @@
+.env*
+.git/
+.github/
+.fly/
+reports/
+pitch/
+node_modules/
+**/*-keypair.json
+**/*.pem
+**/*.key
+examples/memo/candidate-src/

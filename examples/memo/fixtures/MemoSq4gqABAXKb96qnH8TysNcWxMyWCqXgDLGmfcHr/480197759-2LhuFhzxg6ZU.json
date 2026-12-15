@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "createdAt": "2026-12-11T12:11:56.841Z",
+  "program": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+  "slot": 480197759,
+  "signature": "2LhuFhzxg6ZU6jZxnqtnEGNwuEL1WuJ9LNwLX4Zv33GS2gtr7iPoTHWSEqYxyiWhrgSA6j7wxYpdm73BXEsuYauB",
+  "blockTime": 1796991112,
+  "state": {
+    "kind": "latest",
+    "source": "LATEST state (not historical) from https://api.mainnet-beta.solana.com/"
+  },
+  "clock": {
+    "slot": 480197759,
+    "epoch": 1111,
+    "leaderScheduleEpoch": 1112,
+    "unixTimestamp": 1796991112,
+    "epochStartTimestamp": 1796991112
+  },
+  "transaction": "AUMCj60Ac0PwbySPYm2CCZGxMHB2L4qO5vG2TBTZLrb8+svMSPsq4hb/d+opoiBunrYHDx4w8pcGve86zIqlaw4BAAIEcRDX+wTCz9jL+1ycLIjIWg3WCo0nZL/481c0D5LKbxDxh+yH0fdFyzoDOEompp7aDKLRqg9B5CQWN36R/1tdMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABUpTWpkpIQZNJOhxYNo4fHw1td28kruB5B+oQEEFRI0gd8HM66axYFCX9QwzypKZeSGEQPCNkvuYfdTA8KK5mgICAgABDAIAAABZDwAAAAAAAAMAX3VzZXJ0eC00NnBBS01lVHBmVGgzUGFKaWFoVlh2Q2o2TTY0VDVhaUV2NkVlNDFBdXo5R3M2ZTNCaDYxODNpYkJVc1k0S1ZhbVUyMzNQZ3ZjSzZENEp6Y0xDamZ1MTE4",
+  "accountKeys": [
+    "8cMy4EPrSAruHZH32GSCtonfotKnaBY58GJ2E26zAji7",
+    "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+    "11111111111111111111111111111111",
+    "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+  ],
+  "onchain": {
+    "err": null,
+    "computeUnits": 35390,
+    "logs": [
+      "Program 11111111111111111111111111111111 invoke [1]",
+      "Program 11111111111111111111111111111111 success",
+      "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr invoke [1]",
+      "Program log: Memo (len 95): \"usertx-46pAKMeTpfTh3PaJiahVXvCj6M64T5aiEv6Ee41Auz9Gs6e3Bh6183ibBUsY4KVamU233PgvcK6D4JzcLCjfu118\"",
+      "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr consumed 35240 of 202850 compute units",
+      "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr success"
+    ],
+    "fee": 5000,
+    "preBalances": [
+      "33867257279",
+      "350200",
+      "1",
+      "525021236"
+    ],
+    "postBalances": [
+      "33867248350",
+      "354129",
+      "1",
+      "525021236"
+    ]
+  },
+  "accounts": [
+    {
+      "address": "8cMy4EPrSAruHZH32GSCtonfotKnaBY58GJ2E26zAji7",
+      "lamports": "33867257279",
+      "owner": "11111111111111111111111111111111",
+      "executable": false,
+      "rentEpoch": "18446744073709551615",
+      "data": ""
+    },
+    {
+      "address": "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+      "lamports": "350200",
+      "owner": "T1pyyaTNZsKv2WcRAB8oVnk93mLJw2XzjtVYqCsaHqt",
+      "executable": false,
+      "rentEpoch": "18446744073709551615",
+      "data": "ySH0dOBEYSg="
+    }
+  ],
+  "programs": [
+    {
+      "programId": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+      "loader": "BPFLoader2111111111111111111111111111111111",
+      "sha256": "f520eaf096361abbb9639ea4dc3e5388a87b9330e121f476607b87c46ef67954",
+      "file": "../programs/f520eaf096361abbb9639ea4dc3e5388a87b9330e121f476607b87c46ef67954.so",
+      "bytes": 74800
+    }
+  ],
+  "notes": [
+    "Account state is the chain's LATEST state, not the state before this slot. Divergence from on-chain results is expected for busy accounts.",
+    "State is taken at the start of slot 480197759; this tx was #163 in the block, so earlier txs in the same slot are not applied.",
+    "Latest state: lamports of 2 account(s) set to the chain's recorded pre-transaction balance. Account data is still the latest and was not verified."
+  ]
+}

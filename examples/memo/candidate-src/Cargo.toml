@@ -1,0 +1,14 @@
+[package]
+name = "memo-candidate"
+version = "0.1.0"
+edition = "2021"
+description = "Demo candidate build of the SPL Memo program with a deliberate behaviour change, for Fly"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+solana-program = "=2.2.1"
+
+[workspace]
