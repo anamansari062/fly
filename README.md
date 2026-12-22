@@ -1,39 +1,49 @@
 # Fly
 
-**Which deposits and withdrawals would your Solana upgrade reject?**
+**Replay real mainnet traffic against your Solana program upgrade. See what behaves differently instead of reading the diff.**
 
-Fly uses CoinGecko to find real liquidity events, replays their Solana transactions against two program builds, and reports what changed. Each result includes the historical USD value of the event and a check against what happened on mainnet.
+![A five-line change to Meteora DAMM v2 looks fine in git diff. Fly replays three real deposits against the new build and shows one now fails.](docs/demo.gif)
 
-[Try Fly](https://fly.anamansari062.com/) · [Read the example report](docs/meteora-report.md) · [Run locally](#quick-start) · [Inspect the demo change](examples/meteora/minimum-deposit.patch)
+Fly takes real transactions from mainnet and runs each one in [LiteSVM](https://github.com/LiteSVM/litesvm) twice: once with the deployed program and once with your build. It reports which transactions now fail, which end in a different state, and how logs and compute changed. Before comparing, it checks that the deployed build reproduces what happened on mainnet, so a difference comes from your change rather than from the simulator.
 
-## Try the Meteora example
+## Try it
 
-1. Open [Fly](https://fly.anamansari062.com/) and select **Use example** in **Super mode with CoinGecko**.
-2. Select **Run test**. Fly replays three recorded deposits from the PSTR / WBTC pool on Meteora DAMM v2. You don't need a wallet, API key or build.
-3. Expand **New failure** to compare the original program with a demo build that requires at least **0.0004 WBTC** per deposit.
+You need Node.js 22 or later. The demo needs no keys, RPC access or build.
 
-The original build reproduced all three mainnet results. The demo build rejected a **$31.56** deposit because its WBTC portion was only **0.00034558 WBTC**. The other two deposits succeeded with different compute usage. The three deposits totaled **$184.06** in historical value. The simulation moves no funds.
+```sh
+npx github:anamansari062/fly demo
+```
 
-[Powered by CoinGecko API](https://www.coingecko.com/en/api) · [How we captured the example](examples/meteora/README.md)
+The demo replays three recorded PSTR / WBTC deposits from Meteora DAMM v2 against a build with a [five-line minimum-deposit check](examples/meteora/minimum-deposit.patch). The check compares raw units and ignores token decimals, so it rejects a real **$31.56** deposit of **0.00034558 WBTC**. The other two deposits behave the same. The mainnet build matches the recorded status, logs, compute units and balance changes for all three. Run `fly demo --control` to compare the mainnet build with itself. The result is `IDENTICAL`.
 
-![Fly reports one new failure and two changes in compute usage across three Meteora deposits.](docs/images/breaking-change.png)
+[Powered by CoinGecko API](https://www.coingecko.com/en/api) · [How the example was captured](examples/meteora/README.md) · [Read the example report](docs/meteora-report.md)
 
-<details>
-<summary>See the test setup and transaction details</summary>
+## Test your own upgrade
 
-### Test setup
+```sh
+npm install -g github:anamansari062/fly      # or clone, npm ci, npm link
 
-The example loads the saved pool and the modified program. Editing the pool address switches to a live lookup and removes the demo build.
+# Capture the program's transactions from slots you choose, then replay them with your build
+fly test --program <PROGRAM_ID> --slot 300000000-300000010 --candidate target/deploy/my_program.so
 
-![Fly with the Meteora example and minimum-deposit.so selected.](docs/images/meteora-test.png)
+# Or let CoinGecko pick a pool's largest real deposits and withdrawals (PumpSwap, Meteora DAMM v2)
+fly test --pool <POOL_ADDRESS> --kind any --candidate target/deploy/my_program.so
 
-### Why the deposit failed
+# Re-run the saved fixtures offline, for example in CI
+fly replay .fly/fixtures --candidate target/deploy/my_program.so
+```
 
-The original program and the recorded transaction both used 84,596 compute units. The demo build stopped at the new minimum check. The log shows the threshold in raw token units.
+Live capture reads from Solana RPC. For busy programs, set an archive key so each account is read as of the transaction's slot. See [keys and configuration](#keys-and-configuration).
 
-![Fly compares the recorded transaction, original replay and rejected deposit, with the program log showing the minimum of 40,000 raw units.](docs/images/deposit-details.png)
+The default output lists each transaction with one line, then expands only the ones that behaved differently. Add `--verbose` for every step and the full comparison table, or `--json` for automation. Every run also writes a Markdown and JSON report under `reports/`.
 
-</details>
+| Exit code | Meaning |
+|---|---|
+| `0` | No new failures. Review any changed logs or compute in the report. |
+| `1` | The run was incomplete or inconclusive, for example when a replay didn't match mainnet. |
+| `2` | `BREAKING`: a transaction that succeeded with the deployed program fails with your build. |
+
+To re-record the demo above, run `scripts/record-demo.sh` (needs [VHS](https://github.com/charmbracelet/vhs)).
 
 ## How CoinGecko API is used
 
@@ -45,41 +55,13 @@ The report separates the value selected, the value Fly could reliably compare, a
 
 Fly fetches the transaction, its execution metadata, the accounts it used and the deployed program from Solana RPC. [LiteSVM](https://github.com/LiteSVM/litesvm) runs the transaction with the original build and your updated `.so` on the same inputs. Fly checks the original replay against mainnet status, logs, compute units and balance changes. It excludes unreliable comparisons from confirmed failures and compared USD totals.
 
-To test your own build, enter a PumpSwap or Meteora DAMM v2 pool in **Super mode**, or enter a program ID and slots in **Manual**. Omit the new build to check replay accuracy alone. For confidential builds, use the local CLI.
-
-## Quick start
-
-Install Node.js 22 or later. From a fresh checkout, run the bundled example without RPC or API keys.
-
-```sh
-git clone https://github.com/anamansari062/fly.git
-cd fly
-npm ci
-npm run fly -- replay examples/meteora/fixtures --candidate examples/meteora/minimum-deposit.so
-```
-
-Expect **`BREAKING`** and exit code **2**. The demo deliberately introduces a regression. Open the Markdown or JSON report under `reports/`. To run the control, compare the recorded build with itself.
-
-```sh
-npm run fly -- replay examples/meteora/fixtures \
-  --candidate examples/meteora/fixtures/programs/ca7a32627e284798de74eab2c8c3fe5c904c02b282f93a3314d5ad5bc92e5a67.so
-```
-
-The control returns `IDENTICAL` for all three transactions and exits **0**. To use the web interface, run `npm run fly -- serve` and open [localhost](http://127.0.0.1:4477/).
-
-For live tests, see [keys and configuration](#keys-and-configuration) and [`.env.example`](.env.example). The live pool command below uses the same demo build with a fresh selection of events. The selected transactions and replay accuracy can change.
-
-```sh
-npm run fly -- test --pool 73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB \
-  --kind any --scan 100 --limit 10 --rank volume --candidate examples/meteora/minimum-deposit.so
-```
-
-For the shorter commands below, run `npm link` once or replace `fly` with `npm run fly --`.
+Omit `--candidate` to check replay accuracy alone.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `fly demo [--control]` | Replay the bundled Meteora example with the demo build, or with the mainnet build as a control. It needs no keys or network, writes its report to a temporary folder and exits `0`. |
 | `fly test --pool <addr> [-c new.so]` | **Market scenarios.** Fetch the pool's recent CoinGecko liquidity events, keep the largest (or most recent), and replay each event's exact transaction with the baseline and candidate builds. The program under test defaults to the pool account's owner. |
 | `fly test -p <program> -s <slots…> [-c new.so]` | **Manual.** For each slot, fetch the block and pick up to `--max-tx` transactions that invoke the program. Snapshot each one's accounts into a fixture, then replay it with the baseline and candidate builds. |
 | `fly replay <fixtures…> [-c new.so] [-p program]` | Re-run saved fixtures offline. This is the CI mode. Exit `2` for confirmed regressions or `1` for an inconclusive run. See the outcome table below. With `-c`/`-b`, fixtures must cover one program, or you pass `-p`. |
@@ -108,6 +90,39 @@ Each fixture and report row carries its CoinGecko events (kind, USD size, token 
 - `--json` prints the summary as JSON.
 
 Every run writes `reports/<time>-<program>/report.md` and `report.json`. Fixtures go to `.fly/fixtures/<program>/<slot>-<sig>.json`, with program binaries deduplicated in `.fly/fixtures/programs/`. Commit a fixtures folder and run `fly replay` in CI. See [`.github/workflows/fly.yml`](.github/workflows/fly.yml).
+
+## Web UI
+
+`fly serve` opens the same tests in a local browser form at [localhost:4477](http://127.0.0.1:4477/). A hosted copy built for the CoinGecko Long Tail hackathon runs at [fly.anamansari062.com](https://fly.anamansari062.com/).
+
+### Try the Meteora example in the browser
+
+1. Open [Fly](https://fly.anamansari062.com/) and select **Use example** in **Super mode with CoinGecko**.
+2. Select **Run test**. Fly replays three recorded deposits from the PSTR / WBTC pool on Meteora DAMM v2. You don't need a wallet, API key or build.
+3. Expand **New failure** to compare the original program with a demo build that requires at least **0.0004 WBTC** per deposit.
+
+The original build reproduced all three mainnet results. The demo build rejected a **$31.56** deposit because its WBTC portion was only **0.00034558 WBTC**. The other two deposits succeeded with different compute usage. The three deposits totaled **$184.06** in historical value. The simulation moves no funds.
+
+[Powered by CoinGecko API](https://www.coingecko.com/en/api) · [How we captured the example](examples/meteora/README.md)
+
+![Fly reports one new failure and two changes in compute usage across three Meteora deposits.](docs/images/breaking-change.png)
+
+<details>
+<summary>See the test setup and transaction details</summary>
+
+#### Test setup
+
+The example loads the saved pool and the modified program. Editing the pool address switches to a live lookup and removes the demo build.
+
+![Fly with the Meteora example and minimum-deposit.so selected.](docs/images/meteora-test.png)
+
+#### Why the deposit failed
+
+The original program and the recorded transaction both used 84,596 compute units. The demo build stopped at the new minimum check. The log shows the threshold in raw token units.
+
+![Fly compares the recorded transaction, original replay and rejected deposit, with the program log showing the minimum of 40,000 raw units.](docs/images/deposit-details.png)
+
+</details>
 
 ## Hosted version
 
@@ -207,4 +222,4 @@ npm test            # unit tests + offline replay of the bundled fixtures
 npm run typecheck
 ```
 
-The main modules in `src/` are `capture.ts` (block → fixture), `meteora.ts` (prior swap prices), `state.ts` (archive and latest providers), `simulate.ts` (LiteSVM), `compare.ts` (verdicts), `report.ts` (terminal, Markdown and JSON), `coingecko.ts` (events, pool info, ranking), `runner.ts` (the test and replay flows), `server.ts` with `web/index.html` (UI), and `cli.ts`.
+The main modules in `src/` are `capture.ts` (block → fixture), `meteora.ts` (prior swap prices), `state.ts` (archive and latest providers), `simulate.ts` (LiteSVM), `compare.ts` (verdicts), `report.ts` (Markdown, JSON and the `--verbose` table), `terminal.ts` (the default terminal view), `coingecko.ts` (events, pool info, ranking), `runner.ts` (the test and replay flows), `server.ts` with `web/index.html` (UI), and `cli.ts`.

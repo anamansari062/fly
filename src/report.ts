@@ -4,6 +4,7 @@ import { join } from "node:path";
 import pc from "picocolors";
 import type { LogDiffLine, TxComparison, Verdict, Fidelity } from "./compare.js";
 import { credit, describeEvent, usd, type MarketEvent } from "./coingecko.js";
+import { stripControl } from "./fixture.js";
 
 /** How the transactions were chosen, when CoinGecko picked them. */
 export interface ScenarioInfo {
@@ -70,6 +71,7 @@ const code = (v: unknown) => `\`${String(v ?? "").replace(/[\p{Cc}\p{Cf}`]/gu, "
 const short = (s: string, n = 8) => (s.length > n * 2 + 1 ? `${s.slice(0, n)}…${s.slice(-4)}` : s);
 const num = (n: number) => n.toLocaleString("en-US");
 const signed = (n: number) => (n > 0 ? `+${num(n)}` : num(n));
+const formatStartedAt = (d: Date) => (Number.isNaN(d.getTime()) ? "unknown" : d.toISOString());
 
 const VERDICT_COLOR: Record<Verdict, (s: string) => string> = {
   IDENTICAL: pc.green,
@@ -197,20 +199,20 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   console.log();
   console.log(pc.bold("Fly report"));
   if (s.market) console.log(pc.dim(`  ${credit.label} · ${credit.url}`));
-  if (ctx.scenario) console.log(`  scenarios  ${describeScenario(ctx.scenario)}`);
-  console.log(`  program    ${ctx.program}`);
+  if (ctx.scenario) console.log(`  scenarios  ${stripControl(describeScenario(ctx.scenario))}`);
+  console.log(`  program    ${stripControl(ctx.program)}`);
   console.log(`  slots      ${ctx.slots.join(", ")}`);
-  console.log(`  baseline   ${ctx.baselineLabel}`);
-  console.log(`  candidate  ${ctx.candidateLabel ?? pc.gray("(none: fidelity check only)")}`);
-  console.log(`  state      ${ctx.stateSource}`);
+  console.log(`  baseline   ${stripControl(ctx.baselineLabel)}`);
+  console.log(`  candidate  ${ctx.candidateLabel ? stripControl(ctx.candidateLabel) : pc.gray("(none: fidelity check only)")}`);
+  console.log(`  state      ${stripControl(ctx.stateSource)}`);
   console.log();
 
   const hasMarket = results.some((r) => r.markets?.length);
   const header = [...(hasMarket ? ["market event"] : []), "slot", "tx", "on-chain", "replay fidelity", "verdict", "CU base → cand", "Δ CU"];
   const rows = results.map((r) => [
-    ...(hasMarket ? [eventCell(r.markets)] : []),
+    ...(hasMarket ? [stripControl(eventCell(r.markets))] : []),
     String(r.slot),
-    short(r.signature),
+    short(stripControl(r.signature)),
     r.onchain.ok ? "ok" : "err",
     FIDELITY_COLOR[r.fidelity.verdict](r.fidelity.verdict),
     rowStatus(r).comparison === "INCONCLUSIVE" ? pc.yellow("INCONCLUSIVE") : r.diff ? VERDICT_COLOR[r.diff.verdict](r.diff.verdict) : pc.gray("-"),
@@ -228,11 +230,11 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   for (const r of results) {
     const interesting = r.diff && r.diff.verdict !== "IDENTICAL";
     if (!interesting && r.fidelity.verdict === "EXACT") continue;
-    console.log(pc.bold(`  ${r.slot} ${short(r.signature, 10)}`));
-    for (const m of r.markets ?? []) console.log(`    market: ${describeEvent(m)} · ${m.timestamp}`);
+    console.log(pc.bold(`  ${r.slot} ${short(stripControl(r.signature), 10)}`));
+    for (const m of r.markets ?? []) console.log(`    market: ${stripControl(describeEvent(m))} · ${stripControl(m.timestamp)}`);
     if (r.fidelity.verdict !== "EXACT") {
       const parts = [];
-      if (!r.fidelity.statusMatch) parts.push(`status on-chain=${r.onchain.err ?? "ok"} replay=${r.baseline.err ?? "ok"}`);
+      if (!r.fidelity.statusMatch) parts.push(`status on-chain=${stripControl(r.onchain.err ?? "ok")} replay=${stripControl(r.baseline.err ?? "ok")}`);
       if (r.fidelity.cuDelta) parts.push(`CU ${signed(r.fidelity.cuDelta)} vs chain`);
       if (!r.fidelity.logsMatch) parts.push("logs differ from chain");
       if (r.fidelity.tokenMismatches?.length) parts.push(`${r.fidelity.tokenMismatches.length} token balance(s) differ from chain`);
@@ -241,13 +243,13 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
       console.log(`    ${FIDELITY_COLOR[r.fidelity.verdict]("fidelity")}: ${parts.join("; ")}`);
     }
     if (r.diff && interesting) {
-      if (r.candidate?.err && r.candidate.err !== r.baseline.err) console.log(`    ${pc.red("candidate error")}: ${r.candidate.err}`);
+      if (r.candidate?.err && r.candidate.err !== r.baseline.err) console.log(`    ${pc.red("candidate error")}: ${stripControl(r.candidate.err)}`);
       if (r.diff.cuDelta) console.log(`    CU ${num(r.baseline.computeUnits)} → ${num(r.candidate!.computeUnits)} (${signed(r.diff.cuDelta)}, ${r.diff.cuPct.toFixed(1)}%)`);
       if (r.diff.accountChanges.length) console.log(`    state: ${r.diff.accountChanges.length} account(s) end differently`);
       if (r.diff.returnDataChanged) console.log(`    return data changed`);
       if (r.diff.logsChanged) {
         for (const l of logDiffExcerpt(r.diff.logDiff, 1, 12)) {
-          const t = `      ${l.op} ${l.line}`;
+          const t = `      ${l.op} ${stripControl(l.line)}`;
           console.log(l.op === "-" ? pc.red(t) : l.op === "+" ? pc.green(t) : pc.dim(t));
         }
       }
@@ -256,7 +258,7 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
 
   if (ctx.skipped.length) {
     console.log(pc.dim(`  skipped ${ctx.skipped.length}:`));
-    for (const k of ctx.skipped.slice(0, 8)) console.log(pc.dim(`    ${k.slot} ${k.signature ? short(k.signature) : ""} ${k.reason}`));
+    for (const k of ctx.skipped.slice(0, 8)) console.log(pc.dim(`    ${k.slot} ${k.signature ? short(stripControl(k.signature)) : ""} ${stripControl(k.reason)}`));
     if (ctx.skipped.length > 8) console.log(pc.dim(`    … ${ctx.skipped.length - 8} more (see report)`));
   }
 
@@ -265,7 +267,7 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   const f = Object.entries(s.fidelity).map(([k, n]) => `${FIDELITY_COLOR[k as Fidelity](k)} ${n}`).join("  ");
   console.log(`  ${pc.bold(String(s.transactions))} tx replayed   fidelity: ${f || "-"}   ${v ? `raw verdicts: ${v}` : ""}`);
   if (s.computeUnits) console.log(`  total CU ${num(s.computeUnits.baseline)} → ${num(s.computeUnits.candidate)} (${signed(s.computeUnits.delta)}, ${s.computeUnits.pct.toFixed(2)}%)`);
-  console.log(`  ${s.outcome}  ${explain(s, !!ctx.candidateLabel)}`);
+  console.log(`  ${s.outcome}  ${stripControl(explain(s, !!ctx.candidateLabel))}`);
   if (s.market) {
     console.log(`  market: ${s.market.events} selected (${usd(s.market.usdTotal)}), ${s.market.eventsTested} compared (${usd(s.market.usdTested)})`);
   }
@@ -285,7 +287,7 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   out.push(`| Baseline | ${md(ctx.baselineLabel)} |`);
   out.push(`| Candidate | ${ctx.candidateLabel ? md(ctx.candidateLabel) : "_none (fidelity check only)_"} |`);
   out.push(`| State | ${md(ctx.stateSource)} |`);
-  out.push(`| Generated | ${ctx.startedAt.toISOString()} |`, "");
+  out.push(`| Generated | ${formatStartedAt(ctx.startedAt)} |`, "");
 
   out.push(`## Summary`, "", `**${s.outcome}** — ${md(explain(s, !!ctx.candidateLabel))}`, "");
   out.push(`- **${s.transactions}** transactions replayed`);
@@ -336,11 +338,11 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
     }
     if (r.fidelity.staleAccounts.length) {
       out.push("", `Snapshot lamports that differ from the chain's pre-tx balance (stale input state):`, "", `| Account | Snapshot | On-chain pre-tx |`, `|---|---|---|`);
-      for (const b of r.fidelity.staleAccounts.slice(0, 10)) out.push(`| \`${b.address}\` | ${b.snapshot} | ${b.onchain} |`);
+      for (const b of r.fidelity.staleAccounts.slice(0, 10)) out.push(`| ${code(b.address)} | ${md(b.snapshot)} | ${md(b.onchain)} |`);
     }
     if (r.fidelity.balanceMismatches.length) {
       out.push("", `Lamport changes that differ from chain:`, "", `| Account | On-chain Δ | Replay Δ |`, `|---|---|---|`);
-      for (const b of r.fidelity.balanceMismatches.slice(0, 10)) out.push(`| \`${b.address}\` | ${b.onchainDelta} | ${b.replayDelta} |`);
+      for (const b of r.fidelity.balanceMismatches.slice(0, 10)) out.push(`| ${code(b.address)} | ${md(b.onchainDelta)} | ${md(b.replayDelta)} |`);
     }
     if (!r.fidelity.logsMatch) {
       out.push("", `<details><summary>Logs: chain (−) vs baseline replay (+)</summary>`, "");
@@ -353,10 +355,10 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
       if (r.diff.accountChanges.length) {
         out.push(`| Account | Lamports (base → cand) | Owner (base → cand) | Data |`, `|---|---|---|---|`);
         for (const c of r.diff.accountChanges) {
-          const lam = c.lamports ? `${c.lamports.baseline} → ${c.lamports.candidate}` : "same";
-          const owner = c.owner ? `\`${c.owner.baseline}\` → \`${c.owner.candidate}\`` : "same";
+          const lam = c.lamports ? `${md(c.lamports.baseline)} → ${md(c.lamports.candidate)}` : "same";
+          const owner = c.owner ? `${code(c.owner.baseline)} → ${code(c.owner.candidate)}` : "same";
           const data = c.data ? `${c.data.bytesDiffering} bytes differ (first at offset ${c.data.firstOffset}; len ${c.data.baselineLen} → ${c.data.candidateLen})` : "same";
-          out.push(`| \`${c.address}\` | ${lam} | ${owner} | ${data} |`);
+          out.push(`| ${code(c.address)} | ${lam} | ${owner} | ${data} |`);
         }
         out.push("");
       }
@@ -402,7 +404,7 @@ export function toJson(ctx: RunContext, results: TxComparison[]) {
   const summary = summarize(results, ctx);
   return {
     ...ctx,
-    startedAt: ctx.startedAt.toISOString(),
+    startedAt: formatStartedAt(ctx.startedAt),
     summary,
     ...(summary.market ? { attribution: credit } : {}),
     explanation: explain(summary, !!ctx.candidateLabel),
@@ -413,7 +415,7 @@ export function toJson(ctx: RunContext, results: TxComparison[]) {
 export const stringify = (v: unknown, space = 2) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), space);
 
 export function writeReports(outDir: string, ctx: RunContext, results: TxComparison[]) {
-  const stamp = ctx.startedAt.toISOString().replace(/[:.]/g, "-");
+  const stamp = (Number.isNaN(ctx.startedAt.getTime()) ? new Date() : ctx.startedAt).toISOString().replace(/[:.]/g, "-");
   const tag = ctx.program.slice(0, 8).replace(/[^1-9A-HJ-NP-Za-km-z]/g, "") || "fixtures";
   const dir = join(outDir, `${stamp}-${tag}`);
   mkdirSync(dir, { recursive: true });

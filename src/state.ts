@@ -15,11 +15,14 @@ export interface StateProvider {
   kind: "archive" | "latest";
   /** Human description of where the snapshot comes from for a given target slot. */
   describe(slot: number): string;
-  getAccounts(addresses: string[], slot: number): Promise<Map<string, RawAccount | null>>;
+  getAccounts(addresses: string[], slot: number, signal?: AbortSignal): Promise<Map<string, RawAccount | null>>;
 }
 
 function toRaw(value: any): RawAccount | null {
   if (!value) return null;
+  if (!Array.isArray(value.data) || value.data.length !== 2 || typeof value.data[0] !== "string" || typeof value.data[1] !== "string") {
+    throw new Error("Invalid RPC account data");
+  }
   const [b64, encoding] = value.data as [string, string];
   const bytes = Buffer.from(b64, "base64");
   if (encoding !== "base64" && encoding !== "base64+zstd") throw new Error("Unknown RPC account encoding");
@@ -41,29 +44,76 @@ function toRaw(value: any): RawAccount | null {
  */
 export class ArchiveState implements StateProvider {
   kind = "archive" as const;
+  private cache = new Map<string, Promise<RawAccount | null>>();
   constructor(private rpc: Rpc) {}
 
   describe(slot: number) {
     return `archive state as of end of slot ${slot - 1} (${this.rpc.displayUrl})`;
   }
 
-  async getAccounts(addresses: string[], slot: number) {
+  async getAccounts(addresses: string[], slot: number, signal?: AbortSignal) {
     const out = new Map<string, RawAccount | null>();
-    await mapLimit(addresses, 8, async (addr) => {
+    const unique = [...new Set(addresses)];
+    const toFetch: { addr: string; key: string; resolve: (v: RawAccount | null) => void; reject: (e: unknown) => void; done: boolean }[] = [];
+    const pending: { addr: string; promise: Promise<RawAccount | null> }[] = [];
+
+    for (const addr of unique) {
+      const key = `${slot - 1}:${addr}`;
+      const existing = this.cache.get(key);
+      if (existing) {
+        pending.push({ addr, promise: existing });
+      } else {
+        let resolve!: (v: RawAccount | null) => void;
+        let reject!: (e: unknown) => void;
+        const promise = new Promise<RawAccount | null>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        promise.catch(() => {});
+        this.cache.set(key, promise);
+        toFetch.push({ addr, key, resolve, reject, done: false });
+        pending.push({ addr, promise });
+      }
+    }
+
+    if (toFetch.length) {
       try {
-        const res = await this.rpc.call("getAccountInfo", [addr, { encoding: "base64", slot: slot - 1 }]);
-        if (!res || !("value" in res)) throw new Error("Missing historical account result");
-        if (res.context?.slot >= slot) throw new Error("Archive returned a newer slot. Check that the provider supports historical account reads.");
-        out.set(addr, toRaw(res.value));
+        await mapLimit(toFetch, 8, async (item) => {
+          try {
+            const res = await this.rpc.call("getAccountInfo", [item.addr, { encoding: "base64", slot: slot - 1 }], 5, 60_000, { signal });
+            if (!res || !("value" in res)) throw new Error("Missing historical account result");
+            if (res.context?.slot >= slot) throw new Error("Archive returned a newer slot. Check that the provider supports historical account reads.");
+            const raw = toRaw(res.value);
+            item.done = true;
+            item.resolve(raw);
+          } catch (e) {
+            const err =
+              e instanceof RpcError && e.code === -32020
+                ? new Error(`Slot ${slot - 1} is outside the archive's coverage (Alchemy archive starts July 2025). Pick a newer slot or use --state latest.`)
+                : e;
+            if (!item.done) {
+              item.done = true;
+              this.cache.delete(item.key);
+              item.reject(err);
+            }
+            throw err;
+          }
+        });
       } catch (e) {
-        if (e instanceof RpcError && e.code === -32020) {
-          throw new Error(
-            `Slot ${slot - 1} is outside the archive's coverage (Alchemy archive starts July 2025). Pick a newer slot or use --state latest.`,
-          );
+        for (const item of toFetch) {
+          if (!item.done) {
+            item.done = true;
+            this.cache.delete(item.key);
+            item.reject(e);
+          }
         }
         throw e;
       }
-    });
+    }
+
+    for (const { addr, promise } of pending) {
+      out.set(addr, await promise);
+    }
     return out;
   }
 }
@@ -72,10 +122,11 @@ export class ArchiveState implements StateProvider {
 export class LatestState implements StateProvider {
   // Older Node 22 releases and some RPCs only support plain base64.
   private compressed = typeof zlib.zstdDecompressSync === "function";
+  private cache = new Map<string, Promise<RawAccount | null>>();
 
-  private async read(chunk: string[]): Promise<any[]> {
-    const request = (encoding: string) => this.rpc.call("getMultipleAccounts", [chunk, { encoding, commitment: "confirmed" }],
-      3, encoding === "base64" ? 180_000 : 60_000);
+  private async read(chunk: string[], signal?: AbortSignal): Promise<any[]> {
+    const request = (encoding: string) =>
+      this.rpc.call("getMultipleAccounts", [chunk, { encoding, commitment: "confirmed" }], 3, encoding === "base64" ? 180_000 : 60_000, { signal });
     if (this.compressed) {
       try {
         return (await request("base64+zstd")).value;
@@ -94,15 +145,69 @@ export class LatestState implements StateProvider {
     return `LATEST state (not historical) from ${this.rpc.displayUrl}`;
   }
 
-  async getAccounts(addresses: string[], _slot: number) {
+  async getAccounts(addresses: string[], _slot: number, signal?: AbortSignal) {
     const out = new Map<string, RawAccount | null>();
-    const chunks: string[][] = [];
-    for (let i = 0; i < addresses.length; i += 100) chunks.push(addresses.slice(i, i + 100));
-    await mapLimit(chunks, 4, async (chunk) => {
-      const values = await this.read(chunk);
-      if (!Array.isArray(values) || values.length !== chunk.length) throw new Error("Incomplete RPC account response");
-      chunk.forEach((addr, i) => out.set(addr, toRaw(values[i])));
-    });
+    const unique = [...new Set(addresses)];
+    const toFetch: { addr: string; resolve: (v: RawAccount | null) => void; reject: (e: unknown) => void; done: boolean }[] = [];
+    const pending: { addr: string; promise: Promise<RawAccount | null> }[] = [];
+
+    for (const addr of unique) {
+      const existing = this.cache.get(addr);
+      if (existing) {
+        pending.push({ addr, promise: existing });
+      } else {
+        let resolve!: (v: RawAccount | null) => void;
+        let reject!: (e: unknown) => void;
+        const promise = new Promise<RawAccount | null>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        promise.catch(() => {});
+        this.cache.set(addr, promise);
+        toFetch.push({ addr, resolve, reject, done: false });
+        pending.push({ addr, promise });
+      }
+    }
+
+    if (toFetch.length) {
+      const chunks: (typeof toFetch)[] = [];
+      for (let i = 0; i < toFetch.length; i += 100) chunks.push(toFetch.slice(i, i + 100));
+      try {
+        await mapLimit(chunks, 4, async (chunk) => {
+          try {
+            const values = await this.read(chunk.map((c) => c.addr), signal);
+            if (!Array.isArray(values) || values.length !== chunk.length) throw new Error("Incomplete RPC account response");
+            const parsed = values.map((v) => toRaw(v));
+            chunk.forEach((item, i) => {
+              item.done = true;
+              item.resolve(parsed[i]);
+            });
+          } catch (e) {
+            for (const item of chunk) {
+              if (!item.done) {
+                item.done = true;
+                this.cache.delete(item.addr);
+                item.reject(e);
+              }
+            }
+            throw e;
+          }
+        });
+      } catch (e) {
+        for (const item of toFetch) {
+          if (!item.done) {
+            item.done = true;
+            this.cache.delete(item.addr);
+            item.reject(e);
+          }
+        }
+        throw e;
+      }
+    }
+
+    for (const { addr, promise } of pending) {
+      out.set(addr, await promise);
+    }
     return out;
   }
 }

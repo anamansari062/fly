@@ -21,7 +21,7 @@ interface PriorTransaction {
   meta: {
     err: unknown;
     loadedAddresses?: { writable: string[]; readonly: string[] };
-    innerInstructions: { instructions: { programIdIndex: number; data: string }[] }[];
+    innerInstructions?: { instructions?: { programIdIndex: number; data: string }[] }[] | null;
     preTokenBalances: unknown[];
     postTokenBalances: unknown[];
   };
@@ -63,12 +63,12 @@ export async function restoreMeteoraPrice(fx: Fixture, pre: TokenBalance[], rpc:
       const keys = [...tx.transaction.message.accountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
       const post = balances(tokenBalances(keys, tx.meta.postTokenBalances));
       if (post.some((b, i) => !b || b.amount !== next[i]?.amount || b.owner !== next[i]?.owner || b.program !== next[i]?.program)) return;
-      const instructions = tx.meta.innerInstructions.flatMap(group => group.instructions)
+      const instructions = (tx.meta.innerInstructions ?? []).flatMap(group => group.instructions ?? [])
         .filter(ix => keys[ix.programIdIndex] === PROGRAM);
       if (instructions.some(ix => ix.data.length > 300)) return;
       const events = instructions
         .map(ix => Buffer.from(bytes.encode(ix.data)))
-        .filter(d => d.toString("hex", 0, 8) === SWAP.slice(0, 16) && address.decode(d.subarray(16, 48)) === pool);
+        .filter(d => d.length >= 48 && d.toString("hex", 0, 8) === SWAP.slice(0, 16) && address.decode(d.subarray(16, 48)) === pool);
       if (events.length !== 1) return;
       const event = events[0];
       const tag = event.toString("hex", 0, 16);

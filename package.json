@@ -3,14 +3,41 @@
   "version": "0.1.0",
   "private": true,
   "description": "Solana program upgrade tester: replay real historical transactions against an old and a candidate program build in LiteSVM and report the differences.",
+  "keywords": [
+    "solana",
+    "litesvm",
+    "testing",
+    "upgrade",
+    "replay",
+    "program",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anamansari062/fly.git"
+  },
   "type": "module",
+  "files": [
+    "dist",
+    "bin",
+    "examples/meteora",
+    "web",
+    ".env.example",
+    "!**/*-keypair.json",
+    "!examples/memo/**",
+    "!**/*.pem",
+    "!**/*.key"
+  ],
   "bin": {
     "fly": "bin/fly.mjs"
   },
   "scripts": {
     "fly": "tsx src/cli.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run build && npm test"
   },
   "engines": {
     "node": ">=22"
@@ -18,13 +45,13 @@
   "dependencies": {
     "@solana/kit": "^8.6.0",
     "commander": "^14.0.3",
-    "diff": "^8.0.2",
-    "litesvm": "^1.6.4",
-    "picocolors": "^1.1.1",
-    "tsx": "^4.20.6"
+    "diff": "^8.0.3",
+    "litesvm": "1.6.4",
+    "picocolors": "^1.1.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   }
 }

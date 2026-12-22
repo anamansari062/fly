@@ -95,3 +95,22 @@ test("archive, manual and unsupported pool captures require no extra RPC calls",
   await restoreMeteoraPrice(fx, pre, rpc);
   assert.deepEqual(calls, []);
 });
+
+test("Meteora tolerates missing innerInstructions and short instruction data", async () => {
+  for (const patch of [
+    (tx: any) => { tx.meta.innerInstructions = null; },
+    (tx: any) => { tx.meta.innerInstructions = [{ instructions: [{ programIdIndex: 2, data: base58.decode(Buffer.from("e445a52e51cb9a1d0102", "hex")) }] }]; },
+  ]) {
+    const sample = setup();
+    const origCall = sample.rpc.call.bind(sample.rpc);
+    sample.rpc.call = async (method, params) => {
+      const res = await origCall(method, params);
+      if (method === "getTransaction") patch(res);
+      return res;
+    };
+    const before = sample.account.data;
+    await restoreMeteoraPrice(sample.fx, sample.pre, sample.rpc);
+    assert.equal(sample.account.data, before);
+    assert.ok(!sample.fx.notes.some((n) => n.includes("unavailable")), "should return cleanly without throwing");
+  }
+});

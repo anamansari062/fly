@@ -3,26 +3,31 @@
  * on a pool, each with the slot and transaction that executed it, plus the USD context that makes a
  * failure meaningful ("the candidate breaks a $38k withdrawal").
  */
-import { mapLimit } from "./rpc.js";
+import { mapLimit, readLimitedText } from "./rpc.js";
 
 /** Overridable for tests and proxies. */
 const api = () => process.env.FLY_COINGECKO_URL || "https://pro-api.coingecko.com/api/v3";
+const MAX_CG_BYTES = 10 * 1024 * 1024;
+const NETWORK = /^[a-z0-9_-]{1,32}$/i;
 
-async function cg(path: string, apiKey: string, params: Record<string, string | undefined> = {}): Promise<any> {
+async function cg(path: string, apiKey: string, params: Record<string, string | undefined> = {}, signal?: AbortSignal): Promise<any> {
   const url = new URL(`${api()}${path}`);
   for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, v);
-  const res = await fetch(url, { headers: { "x-cg-pro-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+  const timeoutSignal = AbortSignal.timeout(30_000);
+  const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const res = await fetch(url, { headers: { "x-cg-pro-api-key": apiKey, accept: "application/json" }, signal: combined });
+  const text = await readLimitedText(res, MAX_CG_BYTES);
   if (!res.ok) {
-    const body = await res.text();
+    const snippet = cleanText(text, 300) ?? "";
     const hint =
       res.status === 401 || res.status === 403
         ? " (check COINGECKO_API_KEY; liquidity events need the Analyst plan or above)"
         : res.status === 400
           ? " (liquidity events cover only Solana PumpSwap and Meteora DAMM v2 pools)"
           : "";
-    throw new Error(`CoinGecko HTTP ${res.status}${hint}: ${body.slice(0, 300)}`);
+    throw new Error(`CoinGecko HTTP ${res.status}${hint}: ${snippet}`);
   }
-  return res.json();
+  return JSON.parse(text);
 }
 
 export interface LiquidityEvent {
@@ -62,6 +67,11 @@ const amount = (v: unknown) => {
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{64,90}$/;
 
+function validatePoolAndNetwork(pool: string, network: string) {
+  if (!ADDRESS.test(pool)) throw new Error(`Invalid pool address: ${pool}`);
+  if (!NETWORK.test(network)) throw new Error(`Invalid network: ${network}`);
+}
+
 export async function liquidityEvents(opts: {
   apiKey: string;
   pool: string;
@@ -69,8 +79,10 @@ export async function liquidityEvents(opts: {
   kind?: "add" | "remove";
   minUsd?: number;
   limit?: number;
+  signal?: AbortSignal;
 }): Promise<LiquidityEvent[]> {
   const network = opts.network ?? "solana";
+  validatePoolAndNetwork(opts.pool, network);
   const out: LiquidityEvent[] = [];
   const limit = opts.limit ?? 10;
   let cursor: string | null = null;
@@ -79,12 +91,17 @@ export async function liquidityEvents(opts: {
   const maxPages = Math.ceil(limit / 50) + 5;
   let pages = 0;
   do {
-    const body = await cg(`/onchain/networks/${network}/pools/${opts.pool}/liquidity_events`, opts.apiKey, {
-      per_page: String(Math.min(50, limit - out.length)),
-      kind: opts.kind,
-      volume_in_usd_greater_than: opts.minUsd ? String(opts.minUsd) : undefined,
-      cursor: cursor ?? undefined,
-    });
+    const body = await cg(
+      `/onchain/networks/${encodeURIComponent(network)}/pools/${encodeURIComponent(opts.pool)}/liquidity_events`,
+      opts.apiKey,
+      {
+        per_page: String(Math.min(50, limit - out.length)),
+        kind: opts.kind,
+        volume_in_usd_greater_than: opts.minUsd ? String(opts.minUsd) : undefined,
+        cursor: cursor ?? undefined,
+      },
+      opts.signal,
+    );
     pages++;
     const rows: any[] = Array.isArray(body?.data) ? body.data : [];
     rows.forEach((d, i) => {
@@ -129,10 +146,16 @@ export interface PoolInfo {
 }
 
 /** Pool name, DEX and token symbols for readable reports. Best effort: fields stay null if unavailable. */
-export async function poolInfo(apiKey: string, pool: string, network = "solana"): Promise<PoolInfo> {
+export async function poolInfo(apiKey: string, pool: string, network = "solana", signal?: AbortSignal): Promise<PoolInfo> {
+  validatePoolAndNetwork(pool, network);
   const info: PoolInfo = { address: pool, network, name: null, dex: null, baseSymbol: null, quoteSymbol: null };
   try {
-    const body = await cg(`/onchain/networks/${network}/pools/${pool}`, apiKey, { include: "base_token,quote_token,dex" });
+    const body = await cg(
+      `/onchain/networks/${encodeURIComponent(network)}/pools/${encodeURIComponent(pool)}`,
+      apiKey,
+      { include: "base_token,quote_token,dex" },
+      signal,
+    );
     const a = body?.data?.attributes ?? {};
     const rel = body?.data?.relationships ?? {};
     const inc: any[] = Array.isArray(body?.included) ? body.included : [];

@@ -1,6 +1,6 @@
 /** Fixture = everything needed to re-run one historical transaction offline (CI-friendly). */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { getBase58Decoder } from "@solana/kit";
 import { AMOUNT, isUsd, type MarketEvent } from "./coingecko.js";
@@ -58,6 +58,19 @@ export interface Fixture {
 }
 
 export const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+export const MAX_ELF_BYTES = 20 * 1024 * 1024;
+export const MAX_FIXTURE_BYTES = 25 * 1024 * 1024;
+
+export const stripControl = (s: string): string => s.replace(/[\p{Cc}\p{Cf}]/gu, " ");
+
+export function isSolanaElf(bytes: Uint8Array): boolean {
+  if (bytes.length < 64 || bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46 || bytes[4] !== 2 || bytes[5] !== 1) {
+    return false;
+  }
+  const machine = bytes[18] | (bytes[19] << 8);
+  return machine === 247 || machine === 263;
+}
 
 /**
  * Latest-state snapshots carry today's balances. The transaction's own metadata records every
@@ -156,6 +169,7 @@ const BASE58 = /^[1-9A-HJ-NP-Za-km-z]+$/;
 const isAddr = (v: unknown) => typeof v === "string" && v.length >= 32 && v.length <= 44 && BASE58.test(v);
 const isInt = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isUint = (v: unknown) => typeof v === "string" && /^\d+$/.test(v);
+const isU64 = (v: unknown) => isUint(v) && (v as string).length <= 20 && BigInt(v as string) <= 0xffffffffffffffffn;
 /** Program ELFs live in the fixture tree's programs/ folder, named by hash. Nothing else is accepted. */
 const PROGRAM_FILE = /^(\.\.\/)?programs\/[0-9a-f]{64}\.so$/;
 
@@ -189,33 +203,63 @@ export function validateFixture(fx: any): asserts fx is Fixture {
   if (!isAddr(fx.program)) fail("program");
   if (!isInt(fx.slot)) fail("slot");
   if (typeof fx.signature !== "string" || !BASE58.test(fx.signature) || fx.signature.length > 90) fail("signature");
-  if (!fx.state || !["archive", "latest"].includes(fx.state.kind) || typeof fx.state.source !== "string") fail("state");
+  if (!fx.state || !["archive", "latest"].includes(fx.state.kind) || !isText(fx.state.source, 300)) fail("state");
   const c = fx.clock;
   if (!c || ![c.slot, c.epoch, c.leaderScheduleEpoch, c.unixTimestamp, c.epochStartTimestamp].every(isInt)) fail("clock");
-  if (typeof fx.transaction !== "string") fail("transaction");
-  if (!Array.isArray(fx.accountKeys) || !fx.accountKeys.every(isAddr)) fail("accountKeys");
+  if (typeof fx.transaction !== "string" || fx.transaction.length > 20_000) fail("transaction");
+  if (!Array.isArray(fx.accountKeys) || fx.accountKeys.length > 500 || !fx.accountKeys.every(isAddr)) fail("accountKeys");
   const o = fx.onchain;
-  if (!o || !Array.isArray(o.logs) || !o.logs.every((l: unknown) => typeof l === "string")) fail("onchain.logs");
-  if (!(o.computeUnits === null || isInt(o.computeUnits))) fail("onchain.computeUnits");
-  if (![o.preBalances, o.postBalances].every((b) => Array.isArray(b) && b.every(isUint))) fail("onchain balances");
-  if (o.postTokens !== undefined && (!Array.isArray(o.postTokens) || !o.postTokens.every(isTokenBalance))) fail("postTokens");
-  if (!Array.isArray(fx.accounts)) fail("accounts");
-  for (const a of fx.accounts) {
-    if (!isAddr(a?.address) || !isAddr(a.owner) || !isUint(a.lamports) || typeof a.data !== "string") fail(`account ${a?.address}`);
+  if (!o || !Array.isArray(o.logs) || o.logs.length > 2000 || !o.logs.every((l: unknown) => typeof l === "string" && l.length <= 4096)) fail("onchain.logs");
+  if (o.err !== null && o.err !== undefined) {
+    if (typeof o.err === "string") {
+      if (o.err.length > 500) fail("onchain.err");
+    } else if (typeof o.err === "object" && !Array.isArray(o.err)) {
+      let encoded = "";
+      try {
+        encoded = JSON.stringify(o.err);
+      } catch {
+        fail("onchain.err");
+      }
+      if (encoded.length > 1000) fail("onchain.err");
+    } else {
+      fail("onchain.err");
+    }
   }
-  if (!Array.isArray(fx.programs)) fail("programs");
+  if (o.fee !== undefined && !isInt(o.fee)) fail("onchain.fee");
+  if (!(o.computeUnits === null || isInt(o.computeUnits))) fail("onchain.computeUnits");
+  if (![o.preBalances, o.postBalances].every((b) => Array.isArray(b) && b.every(isU64))) fail("onchain balances");
+  if (o.postTokens !== undefined && (!Array.isArray(o.postTokens) || !o.postTokens.every(isTokenBalance))) fail("postTokens");
+  if (!Array.isArray(fx.accounts) || fx.accounts.length > 500) fail("accounts");
+  for (const a of fx.accounts) {
+    if (
+      !isAddr(a?.address) ||
+      !isAddr(a.owner) ||
+      !isU64(a.lamports) ||
+      (a.rentEpoch !== undefined && !isU64(a.rentEpoch)) ||
+      typeof a.data !== "string" ||
+      a.data.length > 14_000_000
+    ) {
+      fail(`account ${a?.address}`);
+    }
+  }
+  if (!Array.isArray(fx.programs) || fx.programs.length > 100) fail("programs");
   for (const p of fx.programs) {
     if (!isAddr(p?.programId) || !isAddr(p.loader) || !/^[0-9a-f]{64}$/.test(p.sha256) || !PROGRAM_FILE.test(p.file)) fail(`program ${p?.programId}`);
     if (p.file !== `${p.file.replace(/[^/]+$/, "")}${p.sha256}.so`) fail(`program ${p.programId}: file name must be its sha256`);
     const pd = p.programData;
-    if (pd !== undefined && (!isAddr(pd.address) || !isUint(pd.lamports) || typeof pd.header !== "string")) fail(`program ${p.programId} programData`);
+    if (
+      pd !== undefined &&
+      (!isAddr(pd.address) || !isU64(pd.lamports) || typeof pd.header !== "string" || Buffer.from(pd.header, "base64").length !== 45)
+    ) {
+      fail(`program ${p.programId} programData`);
+    }
   }
   if (fx.omitted !== undefined && !(Array.isArray(fx.omitted) && fx.omitted.every(isAddr))) fail("omitted");
   if (fx.markets !== undefined) {
     if (!Array.isArray(fx.markets) || fx.markets.length > 50) fail("markets");
     for (const m of fx.markets) validateMarket(m, fail);
   }
-  if (!Array.isArray(fx.notes) || !fx.notes.every((n: unknown) => typeof n === "string")) fail("notes");
+  if (!Array.isArray(fx.notes) || fx.notes.length > 100 || !fx.notes.every((n: unknown) => typeof n === "string" && n.length <= 1000)) fail("notes");
 }
 
 /** CoinGecko events saved in an existing, valid fixture for the same transaction, if any. */
@@ -231,6 +275,8 @@ export function previousMarkets(path: string, signature: string): MarketEvent[] 
 }
 
 export function loadFixture(path: string): { fx: Fixture; dir: string } {
+  const st = statSync(path);
+  if (st.size > MAX_FIXTURE_BYTES) throw new Error(`fixture exceeds ${MAX_FIXTURE_BYTES} bytes`);
   let fx: unknown;
   try {
     fx = JSON.parse(readFileSync(path, "utf8"));
@@ -242,7 +288,26 @@ export function loadFixture(path: string): { fx: Fixture; dir: string } {
 }
 
 export function readProgramElf(fixtureDir: string, p: FixtureProgram): Uint8Array {
-  const bytes = new Uint8Array(readFileSync(join(fixtureDir, p.file)));
+  const programsDir = join(fixtureDir, p.file.startsWith("../") ? "../programs" : "programs");
+  const dirSt = lstatSync(programsDir);
+  if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+    throw new Error(`Program ${p.programId}: programs directory cannot be a symlink`);
+  }
+  const target = join(fixtureDir, p.file);
+  const fileSt = lstatSync(target);
+  if (fileSt.isSymbolicLink() || !fileSt.isFile()) {
+    throw new Error(`Program ${p.programId}: ${p.file} must be a regular file`);
+  }
+  const fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let bytes: Uint8Array;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`Program ${p.programId}: ${p.file} must be a regular file`);
+    if (st.size > MAX_ELF_BYTES) throw new Error(`Program ${p.programId}: ${p.file} exceeds ${MAX_ELF_BYTES} bytes`);
+    bytes = new Uint8Array(readFileSync(fd));
+  } finally {
+    closeSync(fd);
+  }
   if (sha256(bytes) !== p.sha256) throw new Error(`Program ${p.programId}: ${p.file} does not match its recorded sha256`);
   return bytes;
 }

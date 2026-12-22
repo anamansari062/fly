@@ -64,6 +64,7 @@ export interface BlockInfo {
 
 function firstSignature(wire: Uint8Array): string {
   // shortvec count (always < 128 signatures → 1 byte), then 64-byte signatures.
+  if (wire.length < 65 || wire[0] < 1) throw new Error("Invalid wire transaction: missing signature");
   return b58.decode(wire.subarray(1, 65));
 }
 
@@ -71,12 +72,15 @@ export async function fetchBlock(
   rpc: Rpc,
   slot: number,
   program: string,
-  opts: { signatures?: string[]; includeFailed?: boolean },
+  opts: { signatures?: string[]; includeFailed?: boolean; signal?: AbortSignal },
 ): Promise<BlockInfo> {
-  const block = await rpc.call("getBlock", [
-    slot,
-    { encoding: "base64", maxSupportedTransactionVersion: 1, transactionDetails: "full", rewards: false, commitment: "finalized" },
-  ]);
+  const block = await rpc.call(
+    "getBlock",
+    [slot, { encoding: "base64", maxSupportedTransactionVersion: 1, transactionDetails: "full", rewards: false, commitment: "finalized" }],
+    5,
+    60_000,
+    { signal: opts.signal },
+  );
   if (!block) throw new Error(`Slot ${slot}: no block (skipped slot or not available from this RPC)`);
 
   const matched: BlockTx[] = [];
@@ -132,7 +136,7 @@ export async function fetchBlock(
     matched.push({ signature, index, version: t.version, wire, meta, accountKeys, lookupTables });
   });
 
-  return { slot, blockTime: block.blockTime ?? null, totalTxs: block.transactions.length, matched, skipped };
+  return { slot, blockTime: block.blockTime ?? null, totalTxs: block.transactions?.length ?? 0, matched, skipped };
 }
 
 /** Extract the executable ELF for a program account (and its programdata account, if upgradeable). */
@@ -168,12 +172,12 @@ export function firstSlotOfEpoch(epoch: number, s: EpochSchedule) {
 }
 
 /** Unix time of the first produced block of the slot's epoch (first slots may be skipped). */
-export async function epochStartTime(rpc: Rpc, slot: number, s: EpochSchedule): Promise<number | null> {
+export async function epochStartTime(rpc: Rpc, slot: number, s: EpochSchedule, signal?: AbortSignal): Promise<number | null> {
   try {
     const start = firstSlotOfEpoch(epochOf(slot, s), s);
-    const blocks: number[] = await rpc.call("getBlocks", [start, start + 50, { commitment: "finalized" }]);
+    const blocks: number[] = await rpc.call("getBlocks", [start, start + 50, { commitment: "finalized" }], 5, 60_000, { signal });
     if (!blocks?.length) return null;
-    return (await rpc.call<number | null>("getBlockTime", [blocks[0]])) ?? null;
+    return (await rpc.call<number | null>("getBlockTime", [blocks[0]], 5, 60_000, { signal })) ?? null;
   } catch {
     return null;
   }
@@ -197,12 +201,13 @@ export async function captureFixture(params: {
   markets?: MarketEvent[];
   historyRpc?: Rpc;
   fixturesDir: string;
+  signal?: AbortSignal;
 }): Promise<{ path: string; fx: Fixture }> {
-  const { program, block, tx, state, epochSchedule, fixturesDir } = params;
+  const { program, block, tx, state, epochSchedule, fixturesDir, signal } = params;
   const notes: string[] = [];
 
   const wanted = [...new Set([...tx.accountKeys, ...tx.lookupTables])].filter((a) => !isSkipped(a));
-  const accounts = await state.getAccounts(wanted, block.slot);
+  const accounts = await state.getAccounts(wanted, block.slot, signal);
 
   // Second round: programdata for upgradeable programs.
   const pdByProgram = new Map<string, string>();
@@ -211,7 +216,7 @@ export async function captureFixture(params: {
     if (pd) pdByProgram.set(addr, pd);
   }
   const pdMissing = [...new Set(pdByProgram.values())].filter((a) => !accounts.has(a));
-  const programDatas = pdMissing.length ? await state.getAccounts(pdMissing, block.slot) : new Map();
+  const programDatas = pdMissing.length ? await state.getAccounts(pdMissing, block.slot, signal) : new Map();
   const lookup = (a: string) => accounts.get(a) ?? programDatas.get(a);
 
   const fxAccounts: FixtureAccount[] = [];

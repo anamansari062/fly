@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, rmSync, readdirSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSlots, runReplay } from "../src/runner.js";
-import { trimElf, loadFixture, sha256 } from "../src/fixture.js";
+import { trimElf, loadFixture, sha256, readProgramElf, isSolanaElf } from "../src/fixture.js";
 import { compare } from "../src/compare.js";
 import { formatOnchainError, type RunResult } from "../src/simulate.js";
 import { parseJsonLossless } from "../src/rpc.js";
@@ -265,6 +265,9 @@ test("pool options: explicit values are validated, not clamped or replaced", () 
 });
 
 test("CoinGecko client: documented response shape, pagination, auth header, pool names", async () => {
+  const POOL_OK = "73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB";
+  const POOL_LOOP = "8wUyB7kWLzXdKv7x4bVBYNCmLGK2gQm6nGLPdnRJv8Sx";
+  const POOL_BAD = "3GP5xgK7cdSeWkgmcAh4vomARuDYoWi89saU3AKZnhKm";
   const seen: { path: string; key: string | undefined; cursor: string | null }[] = [];
   const attrs = (n: number) => ({
     block_number: 457611113 + n, tx_hash: SIG(n), tx_from_address: "8wUyB7kWLzXdKv7x4bVBYNCmLGK2gQm6nGLPdnRJv8Sx", block_timestamp: "2026-10-16T10:53:26Z", kind: "remove",
@@ -275,15 +278,15 @@ test("CoinGecko client: documented response shape, pagination, auth header, pool
     const u = new URL(req.url!, "http://x");
     seen.push({ path: u.pathname, key: req.headers["x-cg-pro-api-key"] as string, cursor: u.searchParams.get("cursor") });
     res.setHeader("content-type", "application/json");
-    if (u.pathname.includes("/pools/LOOP/")) {
+    if (u.pathname.includes(`/pools/${POOL_LOOP}/`)) {
       // Misbehaving API: the same cursor forever, with only unusable rows (an infinite volume).
       res.end(JSON.stringify({ data: [{ id: "x", attributes: { ...attrs(9), volume_in_usd: "1e309" } }], meta: { next_cursor: "same" } }));
+    } else if (u.pathname.includes(`/pools/${POOL_BAD}`)) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: "unsupported" }));
     } else if (u.pathname.endsWith("/liquidity_events")) {
       const page2 = u.searchParams.get("cursor") === "c2";
       res.end(JSON.stringify({ data: (page2 ? [3] : [1, 2]).map((n) => ({ id: String(n), type: "liquidity_event", attributes: attrs(n) })), meta: { next_cursor: page2 ? null : "c2" } }));
-    } else if (u.pathname.includes("/pools/BAD")) {
-      res.statusCode = 400;
-      res.end(JSON.stringify({ error: "unsupported" }));
     } else {
       res.end(JSON.stringify({
         data: { attributes: { name: "PEPE / SOL" }, relationships: { base_token: { data: { id: "t1" } }, quote_token: { data: { id: "t2" } }, dex: { data: { id: "pumpswap" } } } },
@@ -296,22 +299,21 @@ test("CoinGecko client: documented response shape, pagination, auth header, pool
   const prev = process.env.FLY_COINGECKO_URL;
   process.env.FLY_COINGECKO_URL = `http://127.0.0.1:${port}`;
   try {
-    const events = await liquidityEvents({ apiKey: "k", pool: "POOL", kind: "remove", limit: 10 });
+    const events = await liquidityEvents({ apiKey: "k", pool: POOL_OK, kind: "remove", limit: 10 });
     assert.equal(events.length, 3, "follows next_cursor");
     assert.equal(events[0].slot, 457611114);
     assert.equal(events[0].quotePriceUsd, 106.496866);
     assert.ok(seen.every((s) => s.key === "k"), "sends x-cg-pro-api-key");
-    const info = await poolInfo("k", "POOL");
+    const info = await poolInfo("k", POOL_OK);
     assert.deepEqual([info.name, info.baseSymbol, info.quoteSymbol, info.dex], ["PEPE / SOL", "PEPE", "SOL", "PumpSwap"]);
     const m = toMarketEvent(events[2], info);
     assert.match(describeEvent(m), /^withdrawal \$3,000: 131,587,980\.6542 PEPE \+ 187\.2589 SOL$/);
     assert.equal(m.id, "3");
     const before = seen.length;
-    assert.deepEqual(await liquidityEvents({ apiKey: "k", pool: "LOOP", limit: 500 }), [], "drops infinite USD");
+    assert.deepEqual(await liquidityEvents({ apiKey: "k", pool: POOL_LOOP, limit: 500 }), [], "drops infinite USD");
     assert.equal(seen.length - before, 2, "stops when the cursor repeats");
-    await assert.rejects(liquidityEvents({ apiKey: "k", pool: "BAD", limit: 1 }).then(() => poolInfo("k", "BAD")).then(() => {
-      throw new Error("CoinGecko HTTP 400 expected from events");
-    }), /CoinGecko HTTP 400/);
+    await assert.rejects(liquidityEvents({ apiKey: "k", pool: POOL_BAD, limit: 1 }), /CoinGecko HTTP 400/);
+    await assert.rejects(liquidityEvents({ apiKey: "k", pool: "../bad", limit: 1 }), /Invalid pool address/);
   } finally {
     if (prev === undefined) delete process.env.FLY_COINGECKO_URL;
     else process.env.FLY_COINGECKO_URL = prev;
@@ -520,11 +522,11 @@ test(
     assert.equal(result.get("P")!.lamports, 9007199254740993n);
     assert.equal(result.get("Q"), null);
     rpc.call = async (): Promise<any> => ({ value: [{ lamports: 1, space: 10, data: [compressed, "base64+zstd"] }] });
-    await assert.rejects(state.getAccounts(["P"], 1), /Incomplete RPC/);
+    await assert.rejects(state.getAccounts(["R"], 1), /Incomplete RPC/);
   },
 );
 
-test("latest RPC remembers a base64 fallback and propagates unrelated failures", async () => {
+test("latest RPC remembers a base64 fallback, caches accounts, and propagates unrelated failures", async () => {
   const seen: string[] = [];
   const rpc = new Rpc("http://unused");
   rpc.call = async (method, params): Promise<any> => {
@@ -534,7 +536,10 @@ test("latest RPC remembers a base64 fallback and propagates unrelated failures",
     return { value: [{ lamports: 0, data: ["AQ==", "base64"] }] };
   };
   const state = new LatestState(rpc);
-  for (let i = 0; i < 2; i++) assert.equal((await state.getAccounts(["P"], 1)).get("P")!.data[0], 1);
+  assert.equal((await state.getAccounts(["P"], 1)).get("P")!.data[0], 1);
+  assert.equal((await state.getAccounts(["Q"], 1)).get("Q")!.data[0], 1);
+  // Repeat lookup for P should hit the in-memory cache with no extra RPC call.
+  assert.equal((await state.getAccounts(["P"], 1)).get("P")!.data[0], 1);
   assert.deepEqual(
     seen,
     typeof zlib.zstdDecompressSync === "function" ? ["base64+zstd", "base64", "base64"] : ["base64", "base64"],
@@ -545,18 +550,22 @@ test("latest RPC remembers a base64 fallback and propagates unrelated failures",
   await assert.rejects(new LatestState(rpc).getAccounts(["P"], 1), /unavailable/);
 });
 
-test("archive reads the preceding slot and refuses a provider returning newer state", async () => {
+test("archive reads the preceding slot, caches per slot, and refuses a provider returning newer state", async () => {
   const rpc = new Rpc("http://unused");
   const state = new ArchiveState(rpc);
   let context = 8;
+  let calls = 0;
   rpc.call = async (method, params): Promise<any> => {
+    calls++;
     assert.equal(method, "getAccountInfo");
     assert.deepEqual(params[1], { slot: 8, encoding: "base64" });
     return { context: { slot: context }, value: null };
   };
   assert.equal((await state.getAccounts(["P"], 9)).get("P"), null);
+  assert.equal((await state.getAccounts(["P"], 9)).get("P"), null);
+  assert.equal(calls, 1, "repeat lookup at the same slot is cached");
   context = 20;
-  await assert.rejects(state.getAccounts(["P"], 9), /newer slot/);
+  await assert.rejects(state.getAccounts(["Q"], 9), /newer slot/);
 });
 
 test("recorded SPL amounts restore only matching latest-state accounts and catch a false success", () => {
@@ -619,4 +628,84 @@ test("recorded SPL amounts restore only matching latest-state accounts and catch
     ),
     /Token balances after replay/,
   );
+});
+
+test("readProgramElf rejects symlinked .so files and symlinked programs directories", () => {
+  const out = mkdtempSync(join(tmpdir(), "fly-symlink-"));
+  try {
+    const elf = new Uint8Array(readFileSync(`${EX}/memo-candidate.so`));
+    const hash = sha256(elf);
+    const realSo = join(out, "real.so");
+    writeFileSync(realSo, elf);
+
+    // Case 1: symlinked .so file inside a real programs/ directory
+    const dir1 = join(out, "case1");
+    mkdirSync(join(dir1, "programs"), { recursive: true });
+    symlinkSync(realSo, join(dir1, "programs", `${hash}.so`));
+    const prog1 = {
+      programId: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+      loader: "BPFLoader2111111111111111111111111111111111",
+      sha256: hash,
+      file: `programs/${hash}.so`,
+      bytes: elf.length,
+    };
+    assert.throws(() => readProgramElf(dir1, prog1), /regular file/);
+
+    // Case 2: symlinked programs/ directory
+    const realPrograms = join(out, "real-programs");
+    mkdirSync(realPrograms, { recursive: true });
+    writeFileSync(join(realPrograms, `${hash}.so`), elf);
+    const dir2 = join(out, "case2");
+    mkdirSync(dir2, { recursive: true });
+    symlinkSync(realPrograms, join(dir2, "programs"));
+    assert.throws(() => readProgramElf(dir2, prog1), /symlink/);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("validateFixture enforces u64 bounds, header length, state.source text, and onchain.err size", () => {
+  const { fx } = firstFixture();
+  const bad = (patch: (f: any) => void, msg = /invalid fixture/) => {
+    const copy = structuredClone(fx) as any;
+    patch(copy);
+    assert.throws(() => validateFixture(copy), msg);
+  };
+  bad((f) => (f.accounts[0].lamports = "18446744073709551616")); // u64 max + 1
+  bad((f) => (f.onchain.preBalances[0] = "999999999999999999999"));
+  bad((f) => {
+    f.programs[0].programData = {
+      address: f.programs[0].programId,
+      lamports: "100",
+      header: Buffer.alloc(10).toString("base64"), // must be 45 bytes
+    };
+  });
+  bad((f) => (f.state.source = "rpc\x1b[31mred"));
+  bad((f) => (f.onchain.err = "x".repeat(501)));
+  bad((f) => (f.onchain.err = { msg: "x".repeat(1000) }));
+  bad((f) => (f.onchain.err = ["not", "plain", "object"]));
+});
+
+test("isSolanaElf accepts valid sBPF ELFs and rejects non-sBPF or short buffers", () => {
+  const realElf = new Uint8Array(readFileSync(`${EX}/memo-candidate.so`));
+  assert.equal(isSolanaElf(realElf), true);
+
+  // Synthetic EM_BPF (247) and EM_SBPF (263)
+  const makeElf = (machine: number) => {
+    const buf = new Uint8Array(64);
+    buf[0] = 0x7f;
+    buf[1] = 0x45;
+    buf[2] = 0x4c;
+    buf[3] = 0x46;
+    buf[4] = 2;
+    buf[5] = 1;
+    buf[18] = machine & 0xff;
+    buf[19] = (machine >> 8) & 0xff;
+    return buf;
+  };
+  assert.equal(isSolanaElf(makeElf(247)), true);
+  assert.equal(isSolanaElf(makeElf(263)), true);
+  assert.equal(isSolanaElf(makeElf(62)), false); // x86_64
+  assert.equal(isSolanaElf(realElf.subarray(0, 32)), false); // too short
+  assert.equal(isSolanaElf(new Uint8Array(64)), false); // not ELF
 });

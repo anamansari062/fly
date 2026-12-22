@@ -1,5 +1,5 @@
 /** Public, single-request version of the test form. The local filesystem API stays local. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -15,6 +15,8 @@ export async function POST(request: Request) {
     return fail(403, "Submit tests from the Fly website.");
   if (!request.headers.get("content-type")?.startsWith("multipart/form-data;"))
     return fail(415, "Expected form data.");
+  const cl = request.headers.get("content-length");
+  if (cl !== null && Number(cl) > 5 * 1024 * 1024) return fail(413, "Request too large.");
   const form = await request.formData().catch(() => null);
   if (!form) return fail(400, "Invalid form.");
   const mode = form.get("mode");
@@ -51,6 +53,11 @@ export async function POST(request: Request) {
         ![247, 263].includes(bytes.readUInt16LE(18))) return fail(400, "Not an ELF for Solana.");
   } else if (build !== null) return fail(400, "Invalid build.");
 
+  const ac = new AbortController();
+  const abort = () => ac.abort();
+  if (request.signal.aborted) ac.abort();
+  else request.signal.addEventListener("abort", abort, { once: true });
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const encoder = new TextEncoder();
@@ -61,6 +68,12 @@ export async function POST(request: Request) {
         if (level === "step") write({ type: "log", level, msg });
       };
       const dir = mkdtempSync(join(tmpdir(), "fly-"));
+      const realDir = realpathSync(dir);
+      const scrub = (s: string) => {
+        let text = s.replaceAll(dir, "<tmp>");
+        if (realDir !== dir) text = text.replaceAll(realDir, "<tmp>");
+        return text.replaceAll(process.cwd(), ".");
+      };
       try {
         if (bytes) {
           candidate = join(dir, "upload.so");
@@ -69,10 +82,15 @@ export async function POST(request: Request) {
         const options = { candidate, fixturesDir: join(dir, "fixtures"), outDir: join(dir, "reports") };
         let out: RunOutput;
         if (sample) out = await runReplay({ ...options, fixtures: [join(example, "fixtures")] }, log);
-        else if (mode === "pool") out = await runPoolTest({ ...options, pool, kind: "any", rank: "volume", limit: 10, scan: 100 }, log);
-        else out = await runTest({ ...options, program, slots, maxTx: 3 }, log);
+        else if (mode === "pool") out = await runPoolTest({ ...options, pool, kind: "any", rank: "volume", limit: 5, scan: 50, signal: ac.signal }, log);
+        else out = await runTest({ ...options, program, slots, maxTx: 3, signal: ac.signal }, log);
 
-        for (const row of out.results) row.fixturePath = relative(sample ? process.cwd() : dir, row.fixturePath);
+        for (const row of out.results) {
+          row.fixturePath = relative(sample ? process.cwd() : dir, row.fixturePath);
+          row.notes = row.notes.map(scrub);
+        }
+        for (const item of out.ctx.skipped) item.reason = scrub(item.reason);
+        out.ctx.stateSource = scrub(out.ctx.stateSource);
         write({
           type: "done", report: { id: randomUUID() },
           data: toJson(out.ctx, out.results), markdown: toMarkdown(out.ctx, out.results),
@@ -86,9 +104,13 @@ export async function POST(request: Request) {
             : "Fly could not complete this test. Please try again later.");
         write({ type: "error", message });
       } finally {
+        request.signal.removeEventListener("abort", abort);
         rmSync(dir, { recursive: true, force: true });
         if (controller.desiredSize !== null) controller.close();
       }
+    },
+    cancel() {
+      ac.abort();
     },
   });
   return new Response(stream, { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } });

@@ -63,6 +63,19 @@ const normalize = (l: string) => l.replace(METER, "$1N of M$2");
 function logDiff(a: string[], b: string[], normalizeCu: boolean): LogDiffLine[] {
   const na = normalizeCu ? a.map(normalize) : a;
   const nb = normalizeCu ? b.map(normalize) : b;
+  if (na.length + nb.length > 1000) {
+    let prefix = 0;
+    const minLen = Math.min(na.length, nb.length);
+    while (prefix < minLen && na[prefix] === nb[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < minLen - prefix && na[na.length - 1 - suffix] === nb[nb.length - 1 - suffix]) suffix++;
+    const out: LogDiffLine[] = [];
+    for (let i = 0; i < prefix; i++) out.push({ op: " ", line: na[i] });
+    for (let i = prefix; i < na.length - suffix; i++) out.push({ op: "-", line: na[i] });
+    for (let i = prefix; i < nb.length - suffix; i++) out.push({ op: "+", line: nb[i] });
+    for (let i = na.length - suffix; i < na.length; i++) out.push({ op: " ", line: na[i] });
+    return out;
+  }
   const out: LogDiffLine[] = [];
   for (const part of diffArrays(na, nb)) {
     const op = part.added ? "+" : part.removed ? "-" : " ";

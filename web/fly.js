@@ -465,7 +465,7 @@ function detail(r) {
     else if (d.verdict !== "NOT_REACHED") h += `<div class="note">Logs identical (compute-unit numbers ignored).</div>`;
   }
   if (r.notes?.length) h += `<h4>Notes</h4>${r.notes.map((n) => `<div class="note">${esc(n)}</div>`).join("")}`;
-  h += `<div class="note">Fixture <span class="mono">${esc(r.fixturePath)}</span> · <a href="https://solscan.io/tx/${esc(r.signature)}" target="_blank" rel="noopener">view on Solscan</a></div>`;
+  h += `<div class="note">Fixture <span class="mono">${esc(r.fixturePath)}</span> · <a href="https://solscan.io/tx/${encodeURIComponent(r.signature)}" target="_blank" rel="noopener noreferrer">view on Solscan</a></div>`;
   return h;
 }
 
@@ -536,7 +536,7 @@ function transactionLabel(row) {
 function renderReport(result) {
   const { data } = result;
   const { summary: s, results, skipped, scenario } = data;
-  const [title, tone] = outcomes[s.outcome];
+  const [title, tone] = outcomes[s.outcome] ?? ["Unknown", ""];
   const count = s.transactions;
   const fixture = results[0]?.fixturePath?.replaceAll("\\", "/");
   const savedMarket = fixture?.includes(`${poolSample.dir}/fixtures/`) && results[0]?.markets?.[0];

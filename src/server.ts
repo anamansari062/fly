@@ -4,7 +4,7 @@ import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readF
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAddress } from "@solana/kit";
-import { type Logger, type RunOutput, findFixtures, parseSlots, poolOptions, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
+import { type Logger, type RunOutput, findFixtures, isSolanaElf, parseSlots, poolOptions, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
 import { Rpc } from "./rpc.js";
 import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { dumpProgram } from "./dump.js";
@@ -36,8 +36,16 @@ class HttpError extends Error {
   }
 }
 
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cross-origin-resource-policy": "same-origin",
+  "content-security-policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
+};
+
 function send(res: ServerResponse, status: number, body: unknown, type = "application/json") {
-  res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
+  res.writeHead(status, { "content-type": type, "cache-control": "no-store", ...SECURITY_HEADERS });
   res.end(type === "application/json" ? stringify(body, 0) : (body as string | Buffer));
 }
 
@@ -62,12 +70,19 @@ async function readJson(req: IncomingMessage): Promise<any> {
 }
 
 /** Only same-origin requests from the UI itself: blocks other websites from driving the local server. */
-function checkOrigin(req: IncomingMessage) {
+function checkOrigin(req: IncomingMessage, pathname: string) {
   const host = req.headers.host ?? "";
   if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) throw new HttpError(403, "bad host");
   const origin = req.headers.origin;
   if (origin && origin !== `http://${host}`) throw new HttpError(403, "cross-origin request refused");
-  if (req.method === "POST" && !(req.headers["content-type"] ?? "").startsWith("application/") ) throw new HttpError(415, "send application/json or application/octet-stream");
+  if (req.method === "POST") {
+    const ct = (req.headers["content-type"] ?? "").toLowerCase();
+    if (pathname === "/api/upload") {
+      if (!ct.startsWith("application/octet-stream")) throw new HttpError(415, "send application/octet-stream");
+    } else if (!ct.startsWith("application/json")) {
+      throw new HttpError(415, "send application/json");
+    }
+  }
 }
 
 const REAL_CWD = realpathSync(CWD);
@@ -86,10 +101,20 @@ function localPath(p: unknown, what: string): string | undefined {
 
 /** Writes only into .fly/builds, never through a symlink. */
 function safeBuildTarget(name: string): string {
+  const clean = name.replace(/[^\w.-]/g, "_").replace(/\.so$/, "").replace(/^\.+/, "").slice(0, 80) || "build";
+  let ancestor = BUILDS;
+  while (!existsSync(ancestor)) {
+    const parent = dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+  if (!existsSync(ancestor) || !inside(realpathSync(ancestor))) {
+    throw new HttpError(400, ".fly/builds resolves outside the project");
+  }
   mkdirSync(BUILDS, { recursive: true });
   const dir = realpathSync(BUILDS);
   if (!inside(dir)) throw new HttpError(400, ".fly/builds resolves outside the project");
-  const file = join(dir, `${name}.so`);
+  const file = join(dir, `${clean}.so`);
   // lstat, not exists: a dangling symlink "doesn't exist" but would still be written through.
   let link = false;
   try {
@@ -97,7 +122,7 @@ function safeBuildTarget(name: string): string {
   } catch {
     /* no file yet */
   }
-  if (link) throw new HttpError(400, `${name}.so is a symlink; refusing to write through it`);
+  if (link) throw new HttpError(400, `${clean}.so is a symlink; refusing to write through it`);
   return file;
 }
 
@@ -166,13 +191,20 @@ function listReports() {
 }
 
 /** Streams NDJSON: {type:"log"} lines while running, then one {type:"done"} or {type:"error"}. */
-async function stream(res: ServerResponse, job: (log: Logger) => Promise<RunOutput>) {
+async function stream(res: ServerResponse, job: (log: Logger, signal: AbortSignal) => Promise<RunOutput>) {
   if (busy) throw new HttpError(409, "a run is already in progress");
   busy = true;
-  res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
-  const write = (o: unknown) => res.write(stringify(o, 0) + "\n");
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort(new Error("Client disconnected"));
+  };
+  res.on("close", onClose);
+  res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store", ...SECURITY_HEADERS });
+  const write = (o: unknown) => {
+    if (!res.destroyed && !res.writableEnded) res.write(stringify(o, 0) + "\n");
+  };
   try {
-    const out = await job((level, msg) => write({ type: "log", level, msg }));
+    const out = await job((level, msg) => write({ type: "log", level, msg }), ac.signal);
     write({
       type: "done",
       report: { id: basename(out.report.dir), md: relative(CWD, out.report.md), json: relative(CWD, out.report.json) },
@@ -182,14 +214,15 @@ async function stream(res: ServerResponse, job: (log: Logger) => Promise<RunOutp
   } catch (e) {
     write({ type: "error", message: (e as Error).message });
   } finally {
+    res.off("close", onClose);
     busy = false;
-    res.end();
+    if (!res.destroyed && !res.writableEnded) res.end();
   }
 }
 
 async function route(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? "/", "http://localhost");
-  checkOrigin(req);
+  checkOrigin(req, url.pathname);
 
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
     return send(res, 200, readFileSync(join(WEB, "index.html")), "text/html; charset=utf-8");
@@ -228,10 +261,10 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
 
   if (req.method === "POST" && url.pathname === "/api/upload") {
-    const name = (url.searchParams.get("name") ?? "upload.so").replace(/[^\w.-]/g, "_").replace(/\.so$/, "");
+    const rawName = (url.searchParams.get("name") ?? "upload.so").replace(/[^\w.-]/g, "_").replace(/\.so$/, "").replace(/^\.+/, "").slice(0, 71) || "upload";
     const body = await readBody(req, MAX_UPLOAD);
-    if (body.length < 4 || body[0] !== 0x7f || body.subarray(1, 4).toString() !== "ELF") throw new HttpError(400, "not an ELF (.so) file");
-    const file = safeBuildTarget(`${name}-${sha256(body).slice(0, 8)}`);
+    if (!isSolanaElf(body)) throw new HttpError(400, "not a valid 64-bit sBPF ELF (.so) file");
+    const file = safeBuildTarget(`${rawName}-${sha256(body).slice(0, 8)}`);
     writeBuild(file, body);
     return send(res, 200, { path: relative(CWD, file), bytes: body.length });
   }
@@ -246,10 +279,12 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       return v as T;
     };
     const optNum = (v: unknown) => (given(v) ? Number(v) : undefined);
-    const posInt = (v: unknown, dflt: number, name: string) => {
+    const posInt = (v: unknown, dflt: number, name: string, max?: number) => {
       if (!given(v)) return dflt;
       const n = Number(v);
-      if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(400, `${name} must be a positive integer`);
+      if (!Number.isSafeInteger(n) || n < 1 || (max !== undefined && n > max)) {
+        throw new HttpError(400, max !== undefined ? `${name} must be an integer from 1 to ${max}` : `${name} must be a positive integer`);
+      }
       return n;
     };
     const common = () => ({
@@ -279,17 +314,18 @@ async function route(req: IncomingMessage, res: ServerResponse) {
         throw new HttpError(400, (e as Error).message.replace(/--([a-z-]+)/g, "$1"));
       }
       const shared = common();
-      return stream(res, (log) => runPoolTest({ ...opts, ...shared }, log));
+      return stream(res, (log, signal) => runPoolTest({ ...opts, ...shared, signal }, log));
     }
-    return stream(res, (log) =>
+    return stream(res, (log, signal) =>
       runTest(
         {
           program: String(b.program ?? "").trim(),
           slots: parseSlots(String(b.slots ?? "")),
           signatures: Array.isArray(b.tx) ? b.tx.filter(Boolean) : String(b.tx ?? "").split(/[\s,]+/).filter(Boolean),
-          maxTx: posInt(b.maxTx, 3, "maxTx"),
+          maxTx: posInt(b.maxTx, 3, "maxTx", 50),
           includeFailed: Boolean(b.includeFailed),
           ...common(),
+          signal,
         },
         log,
       ),
@@ -309,11 +345,13 @@ async function route(req: IncomingMessage, res: ServerResponse) {
 
   if (req.method === "POST" && url.pathname === "/api/events") {
     const b = await readJson(req);
+    const pool = String(b.pool ?? "").trim();
+    if (!isAddress(pool)) throw new HttpError(400, `Not a valid pool address: ${pool}`);
     const s = settings();
     if (!s.coingeckoKey) throw new HttpError(400, "COINGECKO_API_KEY is not set (put it in ~/.config/fly/env and restart fly serve)");
     const events = await liquidityEvents({
       apiKey: s.coingeckoKey,
-      pool: String(b.pool ?? "").trim(),
+      pool,
       kind: b.kind === "add" || b.kind === "remove" ? b.kind : undefined,
       minUsd: Number(b.minUsd) > 0 ? Number(b.minUsd) : undefined,
       limit: Math.min(Math.max(1, Math.trunc(Number(b.limit)) || 10), 500),
@@ -326,10 +364,14 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const b = await readJson(req);
     const programId = String(b.program ?? "").trim();
     if (!isAddress(programId)) throw new HttpError(400, `Not a valid program id: ${programId}`);
-    const slot = b.slot ? Number(b.slot) : 0;
+    let slot = 0;
+    if (b.slot !== undefined && b.slot !== null && b.slot !== "" && b.slot !== 0 && b.slot !== "0") {
+      slot = Number(b.slot);
+      if (!Number.isSafeInteger(slot) || slot < 1) throw new HttpError(400, "slot must be a positive integer");
+    }
     const state = stateProvider(slot ? "archive" : "latest", settings(), () => {});
     const elf = await dumpProgram(state, programId, slot);
-    const name = String(b.name || `${programId.slice(0, 8)}${slot ? `-${slot}` : ""}`).replace(/[^\w.-]/g, "_").replace(/\.so$/, "");
+    const name = String(b.name || `${programId.slice(0, 8)}${slot ? `-${slot}` : ""}`);
     const file = safeBuildTarget(name);
     writeBuild(file, elf);
     return send(res, 200, { path: relative(CWD, file), bytes: elf.length, sha256: sha256(elf) });

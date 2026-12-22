@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { POST } from "../api/run.js";
 import { GET } from "../api/config.js";
 
@@ -64,4 +65,35 @@ test("uploaded builds run with the requested example in a single request", async
   const data = await report({ mode: "manual", sample: "1", build });
   assert.equal(data.summary.outcome, "BREAKING");
   assert.match(data.candidateLabel, /^upload\.so/);
+});
+
+test("public endpoint rejects oversized Content-Length with 413", async () => {
+  const response = await POST(new Request(origin + "/api/run", {
+    method: "POST",
+    headers: {
+      origin,
+      "x-fly-test": "1",
+      "content-type": "multipart/form-data; boundary=test",
+      "content-length": String(5 * 1024 * 1024 + 1),
+    },
+  }));
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: "Request too large." });
+});
+
+test("public endpoint responses never leak tmpdir paths", async () => {
+  const tmp = tmpdir();
+  const realTmp = realpathSync(tmp);
+  const build = new File([readFileSync("examples/memo/memo-candidate.so")], "candidate.so");
+  for (const fields of [
+    { mode: "pool", sample: "1", build: "sample" },
+    { mode: "manual", sample: "1", build },
+  ]) {
+    const response = await submit(fields);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(!body.includes(tmp), `response leaked tmpdir: ${tmp}`);
+    assert.ok(!body.includes(realTmp), `response leaked real tmpdir: ${realTmp}`);
+    assert.ok(!body.includes(process.cwd()), `response leaked cwd: ${process.cwd()}`);
+  }
 });

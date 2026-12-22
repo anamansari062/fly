@@ -1,11 +1,27 @@
 /** Execute a fixture's transaction in LiteSVM with a chosen build of the target program. */
+import { resolve } from "node:path";
 import { Clock, LiteSVM } from "litesvm";
 import { address, getAddressCodec } from "@solana/kit";
-import { type Fixture, readProgramElf, sha256 } from "./fixture.js";
+import { type Fixture, type FixtureProgram, readProgramElf, sha256 } from "./fixture.js";
 import { IX_ERRORS, TX_ERRORS } from "./litesvm-enums.js";
 import { LOADER_UPGRADEABLE } from "./capture.js";
 
 const addrCodec = getAddressCodec();
+const MAX_ELF_CACHE = 64;
+const elfCache = new Map<string, Uint8Array>();
+
+function cachedProgramElf(fixtureDir: string, p: FixtureProgram): Uint8Array {
+  const key = `${resolve(fixtureDir)}\0${p.file}\0${p.sha256}`;
+  const hit = elfCache.get(key);
+  if (hit) return hit;
+  const bytes = readProgramElf(fixtureDir, p);
+  if (elfCache.size >= MAX_ELF_CACHE) {
+    const oldest = elfCache.keys().next().value;
+    if (oldest !== undefined) elfCache.delete(oldest);
+  }
+  elfCache.set(key, bytes);
+  return bytes;
+}
 
 export interface PostAccount {
   lamports: bigint;
@@ -101,9 +117,12 @@ function buildSvm(fx: Fixture, fixtureDir: string, targetElf: Uint8Array): LiteS
     if (loader === LOADER_UPGRADEABLE || loader.startsWith("LoaderV4")) svm.addProgram(address(programId), elf);
     else svm.addProgramWithLoader(address(programId), elf, address(loader));
   };
+  const loadedElfs = new Map<string, Uint8Array>();
   for (const p of fx.programs) {
     if (p.programId === fx.program) continue;
-    loadProgram(p.programId, p.loader, readProgramElf(fixtureDir, p));
+    const elf = cachedProgramElf(fixtureDir, p);
+    loadedElfs.set(p.programId, elf);
+    loadProgram(p.programId, p.loader, elf);
   }
   const targetLoader = fx.programs.find((p) => p.programId === fx.program)?.loader ?? LOADER_UPGRADEABLE;
   loadProgram(fx.program, targetLoader, targetElf);
@@ -112,7 +131,7 @@ function buildSvm(fx: Fixture, fixtureDir: string, targetElf: Uint8Array): LiteS
   // followed by whichever ELF is loaded, so programs that check their own upgrade authority still pass.
   for (const p of fx.programs) {
     if (!p.programData) continue;
-    const elf = p.programId === fx.program ? targetElf : readProgramElf(fixtureDir, p);
+    const elf = p.programId === fx.program ? targetElf : (loadedElfs.get(p.programId) ?? cachedProgramElf(fixtureDir, p));
     const header = Buffer.from(p.programData.header, "base64");
     const data = new Uint8Array(header.length + elf.length);
     data.set(header);
@@ -172,5 +191,5 @@ export function runFixture(fx: Fixture, fixtureDir: string, targetElf: Uint8Arra
 export function baselineElf(fx: Fixture, fixtureDir: string): Uint8Array {
   const p = fx.programs.find((p) => p.programId === fx.program);
   if (!p) throw new Error(`Fixture has no recorded build of ${fx.program}; pass --baseline <file.so>`);
-  return readProgramElf(fixtureDir, p);
+  return cachedProgramElf(fixtureDir, p);
 }
