@@ -4,6 +4,7 @@ import { Rpc } from "./rpc.js";
 import { restoreMeteoraPrice } from "./meteora.js";
 import type { RawAccount, StateProvider } from "./state.js";
 import type { MarketEvent } from "./coingecko.js";
+import type { Cluster } from "./cluster.js";
 import {
   type Fixture,
   type FixtureAccount,
@@ -52,6 +53,8 @@ export interface BlockTx {
   meta: any;
   accountKeys: string[];
   lookupTables: string[];
+  /** Per account key: whether the transaction may write it (from the message header and lookup tables). */
+  writable: boolean[];
 }
 
 export interface BlockInfo {
@@ -66,6 +69,66 @@ function firstSignature(wire: Uint8Array): string {
   // shortvec count (always < 128 signatures → 1 byte), then 64-byte signatures.
   if (wire.length < 65 || wire[0] < 1) throw new Error("Invalid wire transaction: missing signature");
   return b58.decode(wire.subarray(1, 65));
+}
+
+/**
+ * One RPC-shaped transaction entry ({transaction: [base64, "base64"], meta, version}), from getBlock or a
+ * Yellowstone stream. Returns null when it does not call the program (or wasn't requested), a skip reason
+ * when it can't be tested, or the decoded transaction.
+ */
+export function classifyTx(
+  t: any,
+  index: number,
+  program: string,
+  opts: { signatures?: string[]; includeFailed?: boolean },
+): { tx?: BlockTx; skipped?: { signature: string; reason: string } } | null {
+  let wire: Uint8Array;
+  let signature: string;
+  try {
+    wire = new Uint8Array(Buffer.from(t.transaction[0], "base64"));
+    signature = firstSignature(wire);
+  } catch {
+    return null; // unreadable entry: can't even name it
+  }
+  const meta = t.meta;
+
+  let accountKeys: string[] = [];
+  let lookupTables: string[] = [];
+  let writable: boolean[] = [];
+  let decodeError: string | null = null;
+  try {
+    const msg = msgDecoder.decode(txDecoder.decode(wire).messageBytes) as any;
+    lookupTables = (msg.addressTableLookups ?? []).map((l: any) => l.lookupTableAddress);
+    const loaded = meta?.loadedAddresses;
+    if (lookupTables.length && !loaded) throw new Error("RPC returned no loadedAddresses for a lookup-table transaction");
+    accountKeys = [...msg.staticAccounts, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
+    const h = msg.header;
+    const n = msg.staticAccounts.length;
+    writable = accountKeys.map((_, i) =>
+      i < h.numSignerAccounts
+        ? i < h.numSignerAccounts - h.numReadonlySignerAccounts
+        : i < n
+          ? i < n - h.numReadonlyNonSignerAccounts
+          : i < n + (loaded?.writable?.length ?? 0),
+    );
+  } catch (e) {
+    decodeError = (e as Error).message;
+  }
+
+  // Logs show CPI invocations too; fall back to account keys when logs are missing or truncated.
+  const logs: string[] | null = meta?.logMessages ?? null;
+  const truncated = !logs || logs.includes("Log truncated");
+  const invoked = logs?.some((l) => l.startsWith(`Program ${program} invoke`)) ?? false;
+  const touches = invoked || (truncated && accountKeys.includes(program));
+  if (!touches) return null;
+  if (opts.signatures?.length && !opts.signatures.includes(signature)) return null;
+  if (!meta) return { skipped: { signature, reason: "RPC returned no transaction metadata" } };
+  if (t.version !== "legacy" && t.version !== 0) {
+    return { skipped: { signature, reason: `transaction version ${t.version} not supported by LiteSVM yet` } };
+  }
+  if (decodeError) return { skipped: { signature, reason: `could not decode: ${decodeError}` } };
+  if (meta.err && !opts.includeFailed) return { skipped: { signature, reason: "failed on-chain (use --include-failed to test it)" } };
+  return { tx: { signature, index, version: t.version, wire, meta, accountKeys, lookupTables, writable } };
 }
 
 export async function fetchBlock(
@@ -86,54 +149,9 @@ export async function fetchBlock(
   const matched: BlockTx[] = [];
   const skipped: BlockInfo["skipped"] = [];
   (block.transactions ?? []).forEach((t: any, index: number) => {
-    let wire: Uint8Array;
-    let signature: string;
-    try {
-      wire = new Uint8Array(Buffer.from(t.transaction[0], "base64"));
-      signature = firstSignature(wire);
-    } catch {
-      return; // unreadable entry: can't even name it
-    }
-    const meta = t.meta;
-
-    let accountKeys: string[] = [];
-    let lookupTables: string[] = [];
-    let decodeError: string | null = null;
-    try {
-      const msg = msgDecoder.decode(txDecoder.decode(wire).messageBytes) as any;
-      lookupTables = (msg.addressTableLookups ?? []).map((l: any) => l.lookupTableAddress);
-      const loaded = meta?.loadedAddresses;
-      if (lookupTables.length && !loaded) throw new Error("RPC returned no loadedAddresses for a lookup-table transaction");
-      accountKeys = [...msg.staticAccounts, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
-    } catch (e) {
-      decodeError = (e as Error).message;
-    }
-
-    // Logs show CPI invocations too; fall back to account keys when logs are missing or truncated.
-    const logs: string[] | null = meta?.logMessages ?? null;
-    const truncated = !logs || logs.includes("Log truncated");
-    const invoked = logs?.some((l) => l.startsWith(`Program ${program} invoke`)) ?? false;
-    const touches = invoked || (truncated && accountKeys.includes(program));
-    if (!touches) return;
-    if (opts.signatures?.length && !opts.signatures.includes(signature)) return;
-    if (!meta) {
-      skipped.push({ signature, reason: "RPC returned no transaction metadata" });
-      return;
-    }
-
-    if (t.version !== "legacy" && t.version !== 0) {
-      skipped.push({ signature, reason: `transaction version ${t.version} not supported by LiteSVM yet` });
-      return;
-    }
-    if (decodeError) {
-      skipped.push({ signature, reason: `could not decode: ${decodeError}` });
-      return;
-    }
-    if (meta.err && !opts.includeFailed) {
-      skipped.push({ signature, reason: "failed on-chain (use --include-failed to test it)" });
-      return;
-    }
-    matched.push({ signature, index, version: t.version, wire, meta, accountKeys, lookupTables });
+    const c = classifyTx(t, index, program, opts);
+    if (c?.tx) matched.push(c.tx);
+    else if (c?.skipped) skipped.push(c.skipped);
   });
 
   return { slot, blockTime: block.blockTime ?? null, totalTxs: block.transactions?.length ?? 0, matched, skipped };
@@ -156,7 +174,7 @@ function programElf(acct: RawAccount, programData: RawAccount | null | undefined
   }
 }
 
-function upgradeableProgramDataAddress(acct: RawAccount): string | null {
+export function upgradeableProgramDataAddress(acct: RawAccount): string | null {
   if (acct.owner !== LOADER_UPGRADEABLE || acct.data.length < 36 || acct.data[0] !== 2) return null;
   return b58.decode(acct.data.subarray(4, 36));
 }
@@ -184,7 +202,7 @@ export async function epochStartTime(rpc: Rpc, slot: number, s: EpochSchedule, s
 }
 
 export function epochOf(slot: number, s: EpochSchedule) {
-  if (slot < s.firstNormalSlot) return 0; // warmup not modelled; mainnet has none
+  if (slot < s.firstNormalSlot) return 0; // warmup not modelled; mainnet and devnet have none
   return s.firstNormalEpoch + Math.floor((slot - s.firstNormalSlot) / s.slotsPerEpoch);
 }
 
@@ -200,7 +218,11 @@ export async function captureFixture(params: {
   /** The CoinGecko event this tx executed, if the scenario came from a pool. */
   markets?: MarketEvent[];
   historyRpc?: Rpc;
+  /** Recorded in the fixture so replays are labelled with the right cluster. Default mainnet. */
+  cluster?: Cluster;
   fixturesDir: string;
+  /** Write the fixture JSON (program ELFs are always stored, replays load them). Default true. */
+  save?: boolean;
   signal?: AbortSignal;
 }): Promise<{ path: string; fx: Fixture }> {
   const { program, block, tx, state, epochSchedule, fixturesDir, signal } = params;
@@ -287,6 +309,7 @@ export async function captureFixture(params: {
     version: 1,
     createdAt: new Date().toISOString(),
     ...fxBase,
+    cluster: params.cluster ?? "mainnet",
     blockTime: block.blockTime,
     state: { kind: state.kind, source: state.describe(block.slot) },
     clock: { slot: block.slot, epoch, leaderScheduleEpoch: epoch + 1, unixTimestamp: unix, epochStartTimestamp: params.epochStartTimestamp ?? unix },
@@ -319,6 +342,7 @@ export async function captureFixture(params: {
     const previous = previousMarkets(path, fx.signature);
     if (previous) fx.markets = previous;
   }
-  saveFixture(path, fx);
+  if (state.notes) fx.notes.push(...state.notes(tx.signature));
+  if (params.save !== false) saveFixture(path, fx);
   return { path, fx };
 }

@@ -10,15 +10,22 @@ export interface RawAccount {
   rentEpoch: bigint;
 }
 
+export type StateKind = "archive" | "latest" | "stream";
+
 export interface StateProvider {
-  /** "archive" = state as of the end of slot-1; "latest" = whatever the chain holds now. */
-  kind: "archive" | "latest";
+  /**
+   * "archive" = state as of the end of slot-1; "latest" = whatever the chain holds now;
+   * "stream" = the state just before the transaction, rebuilt from a live Yellowstone gRPC stream.
+   */
+  kind: StateKind;
   /** Human description of where the snapshot comes from for a given target slot. */
   describe(slot: number): string;
   getAccounts(addresses: string[], slot: number, signal?: AbortSignal): Promise<Map<string, RawAccount | null>>;
+  /** Extra fixture notes about where this transaction's state came from. */
+  notes?(signature: string): string[];
 }
 
-function toRaw(value: any): RawAccount | null {
+export function toRaw(value: any): RawAccount | null {
   if (!value) return null;
   if (!Array.isArray(value.data) || value.data.length !== 2 || typeof value.data[0] !== "string" || typeof value.data[1] !== "string") {
     throw new Error("Invalid RPC account data");
@@ -207,6 +214,33 @@ export class LatestState implements StateProvider {
 
     for (const { addr, promise } of pending) {
       out.set(addr, await promise);
+    }
+    return out;
+  }
+}
+
+/** A fixed snapshot assembled elsewhere (the live stream). Asking for an account it lacks is an error, never a silent fetch. */
+export class SnapshotState implements StateProvider {
+  kind = "stream" as const;
+  constructor(
+    private accounts: Map<string, RawAccount | null>,
+    private source: string,
+    private extraNotes: string[] = [],
+  ) {}
+
+  describe(_slot: number) {
+    return this.source;
+  }
+
+  notes() {
+    return this.extraNotes;
+  }
+
+  async getAccounts(addresses: string[]) {
+    const out = new Map<string, RawAccount | null>();
+    for (const a of new Set(addresses)) {
+      if (!this.accounts.has(a)) throw new Error(`live snapshot is missing account ${a}`);
+      out.set(a, this.accounts.get(a)!);
     }
     return out;
   }

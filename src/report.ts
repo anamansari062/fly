@@ -21,6 +21,8 @@ export interface ScenarioInfo {
 }
 
 export interface RunContext {
+  /** mainnet, devnet, or "chain" for a replay of fixtures from several clusters. Absent means mainnet. */
+  cluster?: string;
   program: string;
   slots: number[];
   baselineLabel: string;
@@ -89,7 +91,7 @@ const FIDELITY_COLOR: Record<Fidelity, (s: string) => string> = {
   DIVERGED: pc.red,
 };
 
-export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "scenario" | "skipped">) {
+export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "scenario" | "skipped" | "cluster">) {
   const verdicts: Partial<Record<Verdict, number>> = {};
   const fidelity: Partial<Record<Fidelity, number>> = {};
   for (const r of results) {
@@ -138,6 +140,7 @@ export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "scena
     notRun: verdicts.NOT_RUN ?? 0,
     computeUnits: withDiff.length ? { baseline: baseCu, candidate: candCu, delta: candCu - baseCu, pct: baseCu ? ((candCu - baseCu) / baseCu) * 100 : 0 } : null,
     market,
+    cluster: ctx?.cluster ?? "mainnet",
   };
 }
 
@@ -163,12 +166,12 @@ export function marketVerdict(s: ReturnType<typeof summarize>): { tone: "bad" | 
 export function explain(s: ReturnType<typeof summarize>, candidate: boolean) {
   const market = candidate && marketVerdict(s);
   const diverged = s.fidelity.DIVERGED ?? 0;
-  const warning = diverged ? ` ${diverged} baseline replay${diverged === 1 ? "" : "s"} disagreed with mainnet. Check historical account state.` : "";
+  const warning = diverged ? ` ${diverged} baseline replay${diverged === 1 ? "" : "s"} disagreed with ${s.cluster}. Check historical account state.` : "";
   if (market) return market.text[0].toUpperCase() + market.text.slice(1) + warning;
   if (!s.transactions) return "No transactions were replayed. Check the skipped transactions.";
   if (s.breaking) return `The candidate failed on ${s.breaking} transaction${s.breaking === 1 ? "" : "s"} that succeeded on the baseline.` + warning;
   if (s.outcome === "INCONCLUSIVE") return "Some transactions could not be verified. Review the replay details before relying on this run." + warning;
-  if (!candidate) return "Baseline checked against mainnet. No candidate was compared.";
+  if (!candidate) return `Baseline checked against ${s.cluster}. No candidate was compared.`;
   if (s.outcome === "REVIEW") return "Review the transaction differences and any existing failures.";
   return "The candidate matched the baseline on every transaction tested.";
 }
@@ -200,6 +203,7 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   console.log(pc.bold("Fly report"));
   if (s.market) console.log(pc.dim(`  ${credit.label} · ${credit.url}`));
   if (ctx.scenario) console.log(`  scenarios  ${stripControl(describeScenario(ctx.scenario))}`);
+  if (ctx.cluster && ctx.cluster !== "mainnet") console.log(`  cluster    ${ctx.cluster}`);
   console.log(`  program    ${stripControl(ctx.program)}`);
   console.log(`  slots      ${ctx.slots.join(", ")}`);
   console.log(`  baseline   ${stripControl(ctx.baselineLabel)}`);
@@ -282,6 +286,7 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   if (s.market) out.push(`[${credit.label}](${credit.url}) · USD figures reflect historical event values. Totals use unrounded amounts.`, "");
   out.push(`| | |`, `|---|---|`);
   if (ctx.scenario) out.push(`| Scenarios | ${md(describeScenario(ctx.scenario))} |`);
+  out.push(`| Cluster | ${md(ctx.cluster ?? "mainnet")} |`);
   out.push(`| Program | ${code(ctx.program)} |`);
   out.push(`| Slots | ${ctx.slots.join(", ")} |`);
   out.push(`| Baseline | ${md(ctx.baselineLabel)} |`);
@@ -382,7 +387,7 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   }
 
   out.push(`## How to read this`, "");
-  out.push(`- **Fidelity** checks the baseline replay against what actually happened on chain. \`EXACT\` means: same status and error, same compute units, identical logs, every snapshotted account's lamports equal the chain's pre-transaction balance, and (for successful replays) every lamport change matches. New captures also compare recorded SPL token amounts when available. Other account data cannot be checked. \`DIVERGED\` means the status, error or recorded token amounts disagree with mainnet. Its candidate verdict is diagnostic only.`);
+  out.push(`- **Fidelity** checks the baseline replay against what actually happened on chain. \`EXACT\` means: same status and error, same compute units, identical logs, every snapshotted account's lamports equal the chain's pre-transaction balance, and (for successful replays) every lamport change matches. New captures also compare recorded SPL token amounts when available. Other account data cannot be checked. \`DIVERGED\` means the status, error or recorded token amounts disagree with ${ctx.cluster ?? "mainnet"}. Its candidate verdict is diagnostic only.`);
   out.push(`- **Verdict** compares the candidate against the baseline on identical inputs: \`IDENTICAL\` → \`CU_CHANGED\` → \`LOGS_CHANGED\` → \`BEHAVIOR_CHANGED\` (different account state, return data or error) → \`BREAKING\` (baseline succeeded, candidate failed). \`NOT_REACHED\` means the transaction failed before it called the program, so nothing was compared.`);
   out.push(`- Latest state is approximate. Archive snapshots use the start of the slot. Earlier transactions in that slot are not applied. Inconclusive rows are excluded from confirmed regressions, compute totals and compared market value.`);
   return out.join("\n");

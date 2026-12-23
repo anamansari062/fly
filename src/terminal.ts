@@ -51,25 +51,25 @@ interface Row {
 }
 
 /** Why a row can't be trusted, in a few words. */
-function inconclusiveReason(r: TxComparison): string {
+function inconclusiveReason(r: TxComparison, chain: string): string {
   if (r.baseline.setupError) return "baseline could not load";
-  if (r.fidelity.verdict === "DIVERGED") return "baseline ≠ mainnet";
+  if (r.fidelity.verdict === "DIVERGED") return `baseline ≠ ${chain}`;
   if (r.fidelity.staleAccounts?.length) return "stale account snapshot";
-  if (r.fidelity.balanceMismatches?.length) return "balances ≠ mainnet";
+  if (r.fidelity.balanceMismatches?.length) return `balances ≠ ${chain}`;
   if (r.markets?.length && !r.baseline.ok) return "baseline replay failed";
   return "replay not trusted";
 }
 
-export function classify(r: TxComparison, hasCandidate: boolean): Row {
+export function classify(r: TxComparison, hasCandidate: boolean, chain = "mainnet"): Row {
   if (!hasCandidate || !r.diff) {
-    if (r.fidelity.verdict === "EXACT") return { mark: pc.green("✓"), label: pc.green("matches mainnet"), note: "", detail: false };
-    if (r.fidelity.verdict === "STATUS_MATCH") return { mark: pc.yellow("~"), label: pc.yellow("status matches"), note: pc.dim("details differ from mainnet"), detail: true };
-    return { mark: pc.red("✗"), label: pc.red("diverged"), note: pc.dim(inconclusiveReason(r)), detail: true };
+    if (r.fidelity.verdict === "EXACT") return { mark: pc.green("✓"), label: pc.green(`matches ${chain}`), note: "", detail: false };
+    if (r.fidelity.verdict === "STATUS_MATCH") return { mark: pc.yellow("~"), label: pc.yellow("status matches"), note: pc.dim(`details differ from ${chain}`), detail: true };
+    return { mark: pc.red("✗"), label: pc.red("diverged"), note: pc.dim(inconclusiveReason(r, chain)), detail: true };
   }
   const { comparison } = rowStatus(r);
   const d = r.diff;
   const cu = d.cuDelta ? pc.dim(`${signed(d.cuDelta)} CU (${pct(d.cuPct)})`) : "";
-  if (comparison === "INCONCLUSIVE") return { mark: pc.yellow("?"), label: pc.yellow("inconclusive"), note: pc.dim(inconclusiveReason(r)), detail: false };
+  if (comparison === "INCONCLUSIVE") return { mark: pc.yellow("?"), label: pc.yellow("inconclusive"), note: pc.dim(inconclusiveReason(r, chain)), detail: false };
   switch (d.verdict) {
     case "IDENTICAL": return { mark: pc.green("✓"), label: pc.green("identical"), note: "", detail: false };
     case "CU_CHANGED": return { mark: pc.green("✓"), label: pc.green("same behavior"), note: cu, detail: false };
@@ -136,15 +136,15 @@ function resultCell(run: { ok: boolean; err: string | null; logs: string[] } | n
   return run.ok ? pc.green("✓ success") : pc.red(`✗ ${errorName(run)}`);
 }
 
-function detailBlock(r: TxComparison, row: Row, width: number): string[] {
+function detailBlock(r: TxComparison, row: Row, width: number, chain: string): string[] {
   const out: string[] = [];
   out.push(`  ${row.mark} ${pc.bold(row.label.replace(ANSI, ""))}  ${pc.dim(`${short(stripControl(r.signature), 10)} · slot ${r.slot}`)}`);
   for (const m of r.markets ?? []) out.push(pc.dim(`    ${stripControl(describeEvent(m))} · ${stripControl(m.timestamp.replace("T", " ").replace(/:\d\dZ$/, " UTC"))}`));
   out.push("");
   const runs = [
-    ["mainnet", resultCell(r.onchain), r.onchain.computeUnits, ""],
+    [chain, resultCell(r.onchain), r.onchain.computeUnits, ""],
     ["baseline", resultCell(r.baseline), r.baseline.computeUnits,
-      r.fidelity.verdict === "EXACT" ? pc.dim("matches mainnet") : pc.yellow(`${r.fidelity.verdict.toLowerCase().replace("_", " ")} vs mainnet`)],
+      r.fidelity.verdict === "EXACT" ? pc.dim(`matches ${chain}`) : pc.yellow(`${r.fidelity.verdict.toLowerCase().replace("_", " ")} vs ${chain}`)],
     ...(r.candidate ? [["candidate", resultCell(r.candidate), r.candidate.computeUnits, ""]] : []),
   ] as [string, string, number | null, string][];
   const w = Math.max(...runs.map((x) => vis(x[1])));
@@ -167,7 +167,7 @@ function detailBlock(r: TxComparison, row: Row, width: number): string[] {
     if (r.diff.logsChanged) lines.push(...logExcerpt(r.diff.logDiff, r.diff.verdict === "BREAKING", width));
     if (lines.length) out.push("", ...lines);
   } else if (!r.fidelity.logsMatch) {
-    out.push("", pc.dim("    mainnet (−) vs baseline replay (+)"), ...logExcerpt(r.fidelity.logDiff, false, width));
+    out.push("", pc.dim(`    ${chain} (−) vs baseline replay (+)`), ...logExcerpt(r.fidelity.logDiff, false, width));
   }
   return out;
 }
@@ -224,13 +224,14 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
   const width = Math.min(opts.width ?? (process.stdout.columns || 100), 120);
   const s = summarize(results, ctx);
   const hasCandidate = !!ctx.candidateLabel;
+  const chain = ctx.cluster ?? "mainnet";
   const out: string[] = [];
 
   // ---- header: what ran against what
   const programs = ctx.program.split(", ").filter(Boolean);
   const markets = results.flatMap((r) => r.markets ?? []);
   out.push("");
-  out.push(`  ${pc.bold("fly")} ${pc.dim("·")} replaying ${plural(results.length, "mainnet transaction")}${hasCandidate ? " against your build" : pc.dim(" · baseline only, checking replay accuracy")}`);
+  out.push(`  ${pc.bold("fly")} ${pc.dim("·")} replaying ${plural(results.length, `${chain === "chain" ? "on-chain" : chain} transaction`)}${hasCandidate ? " against your build" : pc.dim(" · baseline only, checking replay accuracy")}`);
   out.push("");
   const field = (k: string, v: string) => out.push(`  ${pc.dim(pad(k, 10))} ${v}`);
   field("program", programs.map((p) => { const clean = stripControl(p); return KNOWN_PROGRAMS[clean] ? `${KNOWN_PROGRAMS[clean]}  ${pc.dim(short(clean))}` : clean; }).join(", ") || pc.dim("none"));
@@ -243,7 +244,7 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
   } else if (ctx.scenario) {
     field("traffic", `${stripControl(ctx.scenario.poolName ?? short(ctx.scenario.pool))}  ${pc.dim(credit.label)}`);
   }
-  field("baseline", /^build recorded/.test(stripControl(ctx.baselineLabel)) ? "mainnet build, as recorded" : buildLabel(ctx.baselineLabel));
+  field("baseline", /^build recorded/.test(stripControl(ctx.baselineLabel)) ? `${chain === "chain" ? "on-chain" : chain} build, as recorded` : buildLabel(ctx.baselineLabel));
   if (hasCandidate) field("candidate", buildLabel(ctx.candidateLabel!));
   const cleanState = stripControl(ctx.stateSource);
   const offline = cleanState.match(/^fixtures \((.+) state\), offline$/);
@@ -251,7 +252,7 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
   out.push("");
 
   // ---- one line per transaction
-  const rows = results.map((r) => ({ r, row: classify(r, hasCandidate) }));
+  const rows = results.map((r) => ({ r, row: classify(r, hasCandidate, chain) }));
   const what = rows.map(({ r }) => {
     const e = eventCell(r.markets);
     return e ? { a: e.kind, b: e.usd } : { a: "slot", b: String(r.slot) };
@@ -267,7 +268,7 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
   // ---- what behaved differently
   const detailed = rows.filter(({ row }) => row.detail);
   const max = opts.maxDetails ?? 3;
-  for (const { r, row } of detailed.slice(0, max)) out.push("", ...detailBlock(r, row, width));
+  for (const { r, row } of detailed.slice(0, max)) out.push("", ...detailBlock(r, row, width, chain));
   if (detailed.length > max) out.push("", pc.dim(`  … ${detailed.length - max} more differences in the report`));
 
   if (ctx.skipped.length) {
@@ -283,8 +284,8 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
   const exact = s.fidelity.EXACT ?? 0;
   if (results.length) {
     const trust = exact === results.length
-      ? `baseline reproduced mainnet exactly on ${exact} of ${results.length} (status, logs, compute, balances)`
-      : `baseline reproduced mainnet exactly on ${exact} of ${results.length}; the rest are excluded from the verdict`;
+      ? `baseline reproduced ${chain} exactly on ${exact} of ${results.length} (status, logs, compute, balances)`
+      : `baseline reproduced ${chain} exactly on ${exact} of ${results.length}; the rest are excluded from the verdict`;
     out.push(pc.dim(`  ${pad("", vis(s.outcome) + 2)}  ${trust}`));
   }
   if (s.computeUnits && s.computeUnits.delta && !s.breaking) {

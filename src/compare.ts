@@ -4,6 +4,7 @@ import { tokenAmount, type Fixture } from "./fixture.js";
 import type { MarketEvent } from "./coingecko.js";
 import { type RunResult, formatOnchainError } from "./simulate.js";
 import { isSkipped } from "./capture.js";
+import type { StateKind } from "./state.js";
 
 export type Fidelity = "EXACT" | "STATUS_MATCH" | "DIVERGED";
 export type Verdict = "IDENTICAL" | "CU_CHANGED" | "LOGS_CHANGED" | "BEHAVIOR_CHANGED" | "BREAKING" | "FIXED" | "NOT_REACHED" | "NOT_RUN";
@@ -24,7 +25,7 @@ export interface TxComparison {
   slot: number;
   signature: string;
   fixturePath: string;
-  stateKind: "archive" | "latest";
+  stateKind: StateKind;
   /** The real market event (CoinGecko) this transaction executed, if known. */
   markets?: MarketEvent[];
   notes: string[];

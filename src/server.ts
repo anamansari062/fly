@@ -8,6 +8,7 @@ import { type Logger, type RunOutput, findFixtures, isSolanaElf, parseSlots, poo
 import { Rpc } from "./rpc.js";
 import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { dumpProgram } from "./dump.js";
+import { runWatch } from "./watch.js";
 import { loadFixture, sha256 } from "./fixture.js";
 import { stringify, toJson, toMarkdown, summarize, explain, rowStatus } from "./report.js";
 
@@ -233,11 +234,16 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === "GET" && url.pathname === "/api/config") {
     const s = settings();
+    const devnet = settings({ cluster: "devnet" });
+    const mainnet = settings({ cluster: "mainnet" });
     return send(res, 200, {
       cwd: CWD,
+      cluster: s.cluster,
       rpc: new Rpc(s.rpcUrl).displayUrl,
       archive: s.archiveUrl ? new Rpc(s.archiveUrl).displayUrl : null,
       coingecko: Boolean(s.coingeckoKey),
+      grpc: Boolean(s.grpcUrl),
+      clusters: { mainnet: { grpc: Boolean(mainnet.grpcUrl) }, devnet: { grpc: Boolean(devnet.grpcUrl) } },
       busy,
     });
   }
@@ -292,8 +298,21 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       baseline: localPath(b.baseline, "baseline"),
       state: pick(b.state, ["auto", "archive", "latest"] as const, "auto", "state"),
       rpc: typeof b.rpc === "string" && b.rpc ? b.rpc : undefined,
+      cluster: given(b.cluster) ? pick(b.cluster, ["mainnet", "devnet"] as const, "mainnet", "cluster") : undefined,
     });
-    if (b.mode !== undefined && b.mode !== "pool" && b.mode !== "manual") throw new HttpError(400, "mode must be pool or manual");
+    if (b.mode !== undefined && !["pool", "manual", "live"].includes(b.mode)) throw new HttpError(400, "mode must be pool, manual or live");
+    if (b.mode === "live") {
+      const program = String(b.program ?? "").trim();
+      const account = typeof b.account === "string" && b.account.trim() ? b.account.trim() : undefined;
+      if (!isAddress(program)) throw new HttpError(400, "Not a valid program id");
+      if (account && !isAddress(account)) throw new HttpError(400, "Not a valid account");
+      const duration = posInt(b.duration, 120, "duration", 600);
+      const maxTx = posInt(b.maxTx, 10, "maxTx", 50);
+      const { candidate, baseline } = common();
+      return stream(res, (log, signal) =>
+        runWatch({ program, accounts: account ? [account] : undefined, candidate, baseline, maxTx, duration, rpc: common().rpc, cluster: common().cluster, signal }, log),
+      );
+    }
     if (b.mode === "pool") {
       // Same rules as the CLI: CoinGecko picks the slots and transactions.
       if (given(b.slots) || (Array.isArray(b.tx) ? b.tx.length : given(b.tx))) {

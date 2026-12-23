@@ -4,6 +4,8 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { dirname, join, relative, resolve } from "node:path";
 import { getBase58Decoder } from "@solana/kit";
 import { AMOUNT, isUsd, type MarketEvent } from "./coingecko.js";
+import type { StateKind } from "./state.js";
+import type { Cluster } from "./cluster.js";
 
 export interface FixtureAccount {
   address: string;
@@ -32,7 +34,9 @@ export interface Fixture {
   slot: number;
   blockTime: number | null;
   signature: string;
-  state: { kind: "archive" | "latest"; source: string };
+  /** Where the transaction ran. Absent in older fixtures, which are all mainnet. */
+  cluster?: Cluster;
+  state: { kind: StateKind; source: string };
   clock: { slot: number; epoch: number; leaderScheduleEpoch: number; unixTimestamp: number; epochStartTimestamp: number };
   /** Original wire transaction, base64. Signatures are kept but not verified on replay. */
   transaction: string;
@@ -203,7 +207,8 @@ export function validateFixture(fx: any): asserts fx is Fixture {
   if (!isAddr(fx.program)) fail("program");
   if (!isInt(fx.slot)) fail("slot");
   if (typeof fx.signature !== "string" || !BASE58.test(fx.signature) || fx.signature.length > 90) fail("signature");
-  if (!fx.state || !["archive", "latest"].includes(fx.state.kind) || !isText(fx.state.source, 300)) fail("state");
+  if (fx.cluster !== undefined && !["mainnet", "devnet"].includes(fx.cluster)) fail("cluster");
+  if (!fx.state || !["archive", "latest", "stream"].includes(fx.state.kind) || !isText(fx.state.source, 300)) fail("state");
   const c = fx.clock;
   if (!c || ![c.slot, c.epoch, c.leaderScheduleEpoch, c.unixTimestamp, c.epochStartTimestamp].every(isInt)) fail("clock");
   if (typeof fx.transaction !== "string" || fx.transaction.length > 20_000) fail("transaction");

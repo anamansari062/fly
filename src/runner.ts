@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { isAddress } from "@solana/kit";
 import { Rpc, mapLimit } from "./rpc.js";
+import { type Cluster, GENESIS, PUBLIC_RPC, envKey, parseCluster } from "./cluster.js";
 import { ArchiveState, LatestState, type StateProvider } from "./state.js";
 import { type EpochSchedule, captureFixture, epochOf, epochStartTime, fetchBlock } from "./capture.js";
 import { type Fixture, loadFixture, sha256 } from "./fixture.js";
@@ -12,7 +13,7 @@ import { type TxComparison, compare } from "./compare.js";
 import { type RunContext, type ScenarioInfo, rowStatus, summarize, writeReports } from "./report.js";
 import { type MarketEvent, type Rank, liquidityEvents, poolInfo, selectEvents, toMarketEvent, usd } from "./coingecko.js";
 
-export const PUBLIC_RPC = "https://api.mainnet-beta.solana.com";
+export { CLUSTERS, type Cluster, PUBLIC_RPC, envKey, parseCluster } from "./cluster.js";
 
 export type Logger = (level: "info" | "warn" | "step", msg: string) => void;
 
@@ -37,28 +38,72 @@ export function loadUserEnv() {
 }
 
 export interface Settings {
+  cluster: Cluster;
   rpcUrl: string;
   archiveUrl: string | null;
   coingeckoKey: string | null;
+  /** Yellowstone gRPC endpoint for `fly watch`, and its x-token if the provider uses one. */
+  grpcUrl: string | null;
+  grpcToken: string | null;
 }
 
-export function settings(overrides: { rpc?: string } = {}): Settings {
-  const alchemy = process.env.ALCHEMY_API_KEY;
+/**
+ * Endpoints for one cluster. Each cluster has its own keys (FLY_RPC_URL vs FLY_DEVNET_RPC_URL), so a
+ * mainnet endpoint is never used for a devnet run. ALCHEMY_API_KEY only derives the mainnet archive.
+ */
+export function settings(overrides: { rpc?: string; cluster?: Cluster } = {}): Settings {
+  const cluster = overrides.cluster ?? parseCluster(process.env.FLY_CLUSTER, "FLY_CLUSTER") ?? "mainnet";
+  const env = (name: string) => process.env[envKey(cluster, name)] || null;
+  const alchemy = cluster === "mainnet" ? process.env.ALCHEMY_API_KEY : undefined;
   return {
-    rpcUrl: overrides.rpc || process.env.FLY_RPC_URL || PUBLIC_RPC,
-    archiveUrl: process.env.FLY_ARCHIVE_URL || (alchemy ? `https://solana-mainnet.g.alchemy.com/v2/${alchemy}` : null),
+    cluster,
+    rpcUrl: overrides.rpc || env("RPC_URL") || PUBLIC_RPC[cluster],
+    archiveUrl: env("ARCHIVE_URL") || (alchemy ? `https://solana-mainnet.g.alchemy.com/v2/${alchemy}` : null),
     coingeckoKey: process.env.COINGECKO_API_KEY || null,
+    grpcUrl: env("GRPC_URL"),
+    grpcToken: env("GRPC_TOKEN"),
   };
+}
+
+/** Refuse to run when the RPC serves a different cluster than requested (e.g. a mainnet URL on a devnet run). */
+export async function checkCluster(rpc: Rpc, cluster: Cluster, log: Logger, signal?: AbortSignal): Promise<void> {
+  let hash: string;
+  try {
+    hash = await rpc.call<string>("getGenesisHash", [], 3, 30_000, { signal });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    log("warn", `could not confirm that ${rpc.displayUrl} is on ${cluster}: ${(e as Error).message}`);
+    return;
+  }
+  const actual = GENESIS[hash];
+  if (actual === cluster) return;
+  if (!actual) {
+    log("warn", `${rpc.displayUrl} is not a known mainnet or devnet RPC (genesis ${hash.slice(0, 8)}…); results are labelled ${cluster}`);
+    return;
+  }
+  throw new Error(
+    `${rpc.displayUrl} is a ${actual} RPC, but this run is for ${cluster}. ` +
+      (cluster === "mainnet" ? "Pass --rpc, set FLY_RPC_URL to a mainnet RPC, or use --cluster " + actual + "." : `Set ${envKey(cluster, "RPC_URL")} to a ${cluster} RPC or pass --rpc.`),
+  );
 }
 
 export type StateMode = "auto" | "archive" | "latest";
 
 export function stateProvider(mode: StateMode, s: Settings, log: Logger): StateProvider {
   if (mode === "archive" || (mode === "auto" && s.archiveUrl)) {
-    if (!s.archiveUrl) throw new Error("--state archive needs ALCHEMY_API_KEY or FLY_ARCHIVE_URL (see .env.example)");
+    if (!s.archiveUrl) {
+    throw new Error(
+      s.cluster === "mainnet"
+        ? "--state archive needs ALCHEMY_API_KEY or FLY_ARCHIVE_URL (see .env.example)"
+        : `--state archive on ${s.cluster} needs ${envKey(s.cluster, "ARCHIVE_URL")} (an RPC that serves historical getAccountInfo)`,
+    );
+  }
     return new ArchiveState(new Rpc(s.archiveUrl, "archive"));
   }
-  if (mode === "auto") log("warn", "No archive provider configured: using LATEST account state. Results are approximate; set ALCHEMY_API_KEY for historical state.");
+  if (mode === "auto") {
+    const key = s.cluster === "mainnet" ? "ALCHEMY_API_KEY" : envKey(s.cluster, "ARCHIVE_URL");
+    log("warn", `No archive provider configured: using LATEST account state. Results are approximate; set ${key} for historical state.`);
+  }
   return new LatestState(new Rpc(s.rpcUrl, "rpc"));
 }
 
@@ -136,6 +181,7 @@ export interface TestOptions {
   includeFailed?: boolean;
   state?: StateMode;
   rpc?: string;
+  cluster?: Cluster;
   fixturesDir?: string;
   outDir?: string;
   signal?: AbortSignal;
@@ -165,6 +211,7 @@ interface CoreOptions {
   includeFailed?: boolean;
   state?: StateMode;
   rpc?: string;
+  cluster?: Cluster;
   fixturesDir?: string;
   outDir?: string;
   scenario?: ScenarioInfo;
@@ -174,16 +221,17 @@ interface CoreOptions {
 async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
   if (!isAddress(opts.program)) throw new Error(`Not a valid program id: ${opts.program}`);
   if (!opts.targets.length) throw new Error("Nothing to test");
-  const s = settings({ rpc: opts.rpc });
+  const s = settings({ rpc: opts.rpc, cluster: opts.cluster });
   const rpc = new Rpc(s.rpcUrl);
-  const state = stateProvider(opts.state ?? "auto", s, log);
   const candidate = buildFromFile(opts.candidate, "--candidate");
   const baseline = buildFromFile(opts.baseline, "--baseline");
+  await checkCluster(rpc, s.cluster, log, opts.signal);
+  const state = stateProvider(opts.state ?? "auto", s, log);
   const fixturesDir = resolve(opts.fixturesDir ?? ".fly/fixtures");
   const startedAt = new Date();
   const slots = opts.targets.map((t) => t.slot);
 
-  log("info", `blocks from ${rpc.displayUrl}`);
+  log("info", `${s.cluster === "mainnet" ? "" : `${s.cluster}: `}blocks from ${rpc.displayUrl}`);
   log("info", `state: ${state.describe(slots[0])}`);
   const es: any = await rpc.call("getEpochSchedule", [], 5, 60_000, { signal: opts.signal });
   const epochSchedule: EpochSchedule = { slotsPerEpoch: es.slotsPerEpoch, firstNormalEpoch: es.firstNormalEpoch, firstNormalSlot: es.firstNormalSlot };
@@ -248,6 +296,7 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
           epochStartTimestamp,
           markets: market?.get(tx.signature),
           historyRpc: rpc,
+          cluster: s.cluster,
           fixturesDir,
           signal: opts.signal,
         });
@@ -280,6 +329,7 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
     });
   }
   const ctx: RunContext = {
+    cluster: s.cluster,
     program: opts.program,
     slots,
     baselineLabel: baseline?.label ?? (state.kind === "archive" ? "on-chain build before each slot" : "current on-chain build"),
@@ -310,6 +360,7 @@ export interface PoolTestOptions {
   /** How many recent events to fetch before ranking. */
   scan?: number;
   rank?: Rank;
+  cluster?: Cluster;
   /** Override the program under test (default: the pool account's owner). */
   program?: string;
   candidate?: string;
@@ -360,7 +411,8 @@ async function poolProgram(rpc: Rpc, pool: string, signal?: AbortSignal): Promis
  */
 export async function runPoolTest(opts: PoolTestOptions, log: Logger): Promise<RunOutput> {
   const { kind, rank, limit, scan } = poolOptions(opts);
-  const s = settings({ rpc: opts.rpc });
+  const s = settings({ rpc: opts.rpc, cluster: opts.cluster });
+  if (s.cluster !== "mainnet") throw new Error(`CoinGecko pool scenarios are mainnet only (cluster is ${s.cluster}). Use --cluster mainnet, or test devnet with --program and --slot`);
   if (!s.coingeckoKey) throw new Error("Set COINGECKO_API_KEY (Analyst plan or above) in ~/.config/fly/env or the environment");
 
   log("step", `CoinGecko: fetching up to ${scan} ${kind === "any" ? "liquidity" : kind === "remove" ? "withdrawal" : "deposit"} events for pool ${opts.pool}`);
@@ -408,6 +460,7 @@ export async function runPoolTest(opts: PoolTestOptions, log: Logger): Promise<R
       includeFailed: true, // CoinGecko lists executed events; never filter them out
       state: opts.state,
       rpc: opts.rpc,
+      cluster: "mainnet",
       fixturesDir: opts.fixturesDir,
       outDir: opts.outDir,
       signal: opts.signal,
@@ -483,12 +536,14 @@ export async function runReplay(opts: ReplayOptions, log: Logger): Promise<RunOu
   const skipped: RunContext["skipped"] = [];
   const programs = new Set<string>();
   const kinds = new Set<string>();
+  const clusters = new Set<Cluster>();
   for (const l of selected) {
     const fx = l.fx;
     try {
       if (!fx) throw new Error(l.error);
       programs.add(fx.program);
       kinds.add(fx.state.kind);
+      clusters.add(fx.cluster ?? "mainnet");
       log("step", `replaying ${fx.slot} ${fx.signature.slice(0, 16)}…`);
       results.push(evaluateFixture(fx, l.dir!, l.file, baseline, candidate));
     } catch (e) {
@@ -497,6 +552,7 @@ export async function runReplay(opts: ReplayOptions, log: Logger): Promise<RunOu
     }
   }
   const ctx: RunContext = {
+    cluster: clusters.size === 1 ? [...clusters][0] : clusters.size ? "chain" : "mainnet",
     program: [...programs].join(", "),
     slots: [...new Set(results.map((r) => r.slot))],
     baselineLabel: baseline?.label ?? "build recorded in each fixture",

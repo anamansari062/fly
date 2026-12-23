@@ -6,12 +6,13 @@ import { fileURLToPath } from "node:url";
 import { Command, InvalidArgumentError, Option } from "commander";
 import pc from "picocolors";
 import { isAddress } from "@solana/kit";
-import { type Logger, loadUserEnv, parseSlots, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
+import { type Logger, checkCluster, loadUserEnv, parseSlots, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
 import { explain, printTerminal } from "./report.js";
 import { printSummary } from "./terminal.js";
 import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { Rpc } from "./rpc.js";
 import { dumpProgram } from "./dump.js";
+import { MAX_WATCH_TX, runWatch } from "./watch.js";
 
 loadUserEnv();
 
@@ -59,6 +60,10 @@ const positiveNumber = (v: string) => {
   return n;
 };
 
+const clusterOption = () =>
+  new Option("--cluster <name>", "mainnet or devnet (default $FLY_CLUSTER, else mainnet). Devnet reads FLY_DEVNET_RPC_URL, FLY_DEVNET_GRPC_URL…")
+    .choices(["mainnet", "devnet"]);
+
 const intArg = (v: string) => {
   const n = Number(v);
   if (!Number.isSafeInteger(n) || n < 1) throw new InvalidArgumentError(`not a positive integer: ${v}`);
@@ -68,7 +73,7 @@ const intArg = (v: string) => {
 program
   .command("test")
   .description(
-    "Replay real mainnet transactions with the baseline and candidate builds.\n" +
+    "Replay real mainnet or devnet transactions with the baseline and candidate builds.\n" +
       "  Market scenarios (recommended): --pool <address> picks the pool's biggest real liquidity events from CoinGecko.\n" +
       "  Manual: --program <id> --slot <slots> tests the program's transactions in those slots.",
   )
@@ -86,7 +91,8 @@ program
   .option("-c, --candidate <file.so>", "candidate build to compare against the baseline")
   .option("-b, --baseline <file.so>", "baseline build (default: the program as deployed at each slot)")
   .addOption(new Option("--state <mode>", "account state source").choices(["auto", "archive", "latest"]).default("auto"))
-  .option("--rpc <url>", "RPC for blocks (default $FLY_RPC_URL or public mainnet)")
+  .addOption(clusterOption())
+  .option("--rpc <url>", "RPC for blocks (default the cluster's RPC from ~/.config/fly/env, else the public one)")
   .option("--fixtures <dir>", "where to save fixtures", ".fly/fixtures")
   .option("-o, --out <dir>", "where to write reports", "reports")
   .option("--json", "print the JSON summary to stdout instead of the table")
@@ -94,7 +100,7 @@ program
   .action(async (o) => {
     verbose = !!o.verbose;
     try {
-      const common = { candidate: o.candidate, baseline: o.baseline, state: o.state, rpc: o.rpc, fixturesDir: o.fixtures, outDir: o.out };
+      const common = { candidate: o.candidate, baseline: o.baseline, state: o.state, rpc: o.rpc, cluster: o.cluster, fixturesDir: o.fixtures, outDir: o.out };
       let out;
       if (o.pool) {
         if (o.slot || o.tx) throw new Error("--pool picks slots and transactions from CoinGecko; drop --slot/--tx, or drop --pool for manual mode");
@@ -146,7 +152,7 @@ program
   .action(async (o) => {
     try {
       if (!isAddress(o.pool)) throw new Error(`Not a valid pool address: ${o.pool}`);
-      const s = settings();
+      const s = settings({ cluster: "mainnet" }); // CoinGecko pools are mainnet
       if (!s.coingeckoKey) throw new Error("Set COINGECKO_API_KEY (Analyst plan or above) in ~/.config/fly/env or the environment");
       const events = await liquidityEvents({ apiKey: s.coingeckoKey, pool: o.pool, kind: o.kind === "any" ? undefined : o.kind, minUsd: o.minUsd, limit: o.limit });
       const programs = o.resolveProgram ? await resolvePrograms(new Rpc(s.rpcUrl), events) : events.map(() => []);
@@ -166,16 +172,82 @@ program
   });
 
 program
+  .command("watch")
+  .description(
+    "Replay a program's live transactions against your build as they confirm (needs a Yellowstone gRPC endpoint).\n" +
+      "  State is rebuilt from the stream just before each transaction, including earlier transactions in the same block.",
+  )
+  .requiredOption("-p, --program <id>", "program id to watch")
+  .option("-c, --candidate <file.so>", "candidate build to compare against the deployed one")
+  .option("-b, --baseline <file.so>", "baseline build (default: the program as deployed)")
+  .option("-a, --account <address>", "only transactions that also touch this account, e.g. a pool (repeatable)", collect)
+  .option("-n, --max-tx <n>", `stop after this many replayed transactions (at most ${MAX_WATCH_TX})`, intArg, 25)
+  .option("-d, --duration <seconds>", "stop after this many seconds", positiveNumber)
+  .option("--include-failed", "also replay transactions that failed on chain", false)
+  .addOption(new Option("--keep <which>", "which replays to save as fixtures for `fly replay`").choices(["breaking", "changed", "all", "none"]).default("changed"))
+  .option("--max-accounts <n>", "most accounts to subscribe to", intArg, 5000)
+  .addOption(clusterOption())
+  .option("--grpc <url>", "Yellowstone gRPC endpoint (default $FLY_GRPC_URL, or $FLY_DEVNET_GRPC_URL on devnet; the token comes from the matching _GRPC_TOKEN)")
+  .option("--rpc <url>", "RPC for seeding accounts (default the cluster's RPC from ~/.config/fly/env, else the public one)")
+  .option("--fixtures <dir>", "where to save kept fixtures", ".fly/fixtures")
+  .option("-o, --out <dir>", "where to write reports", "reports")
+  .option("--json", "print the JSON summary to stdout instead of the table")
+  .option("-v, --verbose", "print every step and the full comparison table")
+  .action(async (o) => {
+    verbose = !!o.verbose;
+    const ac = new AbortController();
+    let interrupted = false;
+    const onSigint = () => {
+      if (interrupted) process.exit(130);
+      interrupted = true;
+      clearStep();
+      console.error(pc.dim("  stopping… (Ctrl-C again to quit now)"));
+      ac.abort(new Error("Interrupted"));
+    };
+    process.on("SIGINT", onSigint);
+    try {
+      const out = await runWatch(
+        {
+          program: o.program,
+          candidate: o.candidate,
+          baseline: o.baseline,
+          accounts: o.account,
+          maxTx: o.maxTx,
+          duration: o.duration,
+          includeFailed: o.includeFailed,
+          keep: o.keep,
+          maxAccounts: o.maxAccounts,
+          grpc: o.grpc,
+          rpc: o.rpc,
+          cluster: o.cluster,
+          fixturesDir: o.fixtures,
+          outDir: o.out,
+          signal: ac.signal,
+        },
+        log,
+      );
+      process.off("SIGINT", onSigint);
+      const code = finish(out, o);
+      if (out.results.length && o.keep !== "none") console.error(pc.dim(`  kept fixtures go to ${shown(resolve(o.fixtures))}; re-run them with fly replay`));
+      process.exit(code);
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+program
   .command("dump")
   .description("Save a program's deployed ELF (at a slot, if an archive is configured) to a .so file")
   .requiredOption("-p, --program <id>", "program id")
   .option("-s, --slot <slot>", "historical slot (needs an archive provider); default latest", intArg)
   .requiredOption("-o, --out <file.so>", "output path")
+  .addOption(clusterOption())
   .action(async (o) => {
     try {
       if (!isAddress(o.program)) throw new Error(`Not a valid program id: ${o.program}`);
-      const s = settings();
+      const s = settings({ cluster: o.cluster });
       const state = stateProvider(o.slot ? "archive" : "latest", s, log);
+      await checkCluster(new Rpc(o.slot ? s.archiveUrl! : s.rpcUrl, o.slot ? "archive" : "rpc"), s.cluster, log);
       const slot = o.slot ?? 0;
       const elf = await dumpProgram(state, o.program, slot);
       writeFileSync(resolve(o.out), elf);
