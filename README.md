@@ -93,11 +93,11 @@ Every run writes `reports/<time>-<program>/report.md` and `report.json`. Fixture
 
 ## Web UI
 
-`fly serve` opens the same tests in a local browser form at [localhost:4477](http://127.0.0.1:4477/). A hosted copy built for the CoinGecko Long Tail hackathon runs at [fly.anamansari062.com](https://fly.anamansari062.com/).
+`fly serve` opens the same tests in a local browser form at [localhost:4477](http://127.0.0.1:4477/). The website at [fly.anamansari062.com](https://fly.anamansari062.com/) shows the demo and links here. It doesn't run tests.
 
 ### Try the Meteora example in the browser
 
-1. Open [Fly](https://fly.anamansari062.com/) and select **Use example** in **Super mode with CoinGecko**.
+1. Run `fly serve`, open [localhost:4477](http://127.0.0.1:4477/) and select **Use example** in **Super mode with CoinGecko**.
 2. Select **Run test**. Fly replays three recorded deposits from the PSTR / WBTC pool on Meteora DAMM v2. You don't need a wallet, API key or build.
 3. Expand **New failure** to compare the original program with a demo build that requires at least **0.0004 WBTC** per deposit.
 
@@ -124,13 +124,9 @@ The original program and the recorded transaction both used 84,596 compute units
 
 </details>
 
-## Hosted version
+## Website
 
-On Vercel, the browser sends each test and optional build to a single Node function. The function runs the same simulation as the CLI, then removes the temporary build, fixtures and report. Download reports to share them. Bookmarks work in the browser that saved the result, while its site data remains available.
-
-The hosted form accepts builds up to 4 MiB and up to three manually selected slots per test. The production firewall allows six test submissions per IP every five minutes, including examples. The local CLI and server retain their own limits.
-
-To deploy your own instance, import the repository into Vercel. The static output directory is `web`. Configure production secrets from the table below and add an IP rate limit for POST requests in the project firewall before enabling public access. The firewall rule is separate from `vercel.json`. Live pool tests use CoinGecko. Without an archive, live tests use current account state and are approximate.
+[fly.anamansari062.com](https://fly.anamansari062.com/) is a static page that plays the demo recording and points to the `fly demo` command and this repository. Its source is in `site/`. `scripts/build-site.sh` copies it, the shared fonts and artwork from `web/`, and `docs/demo.mp4` into `dist-site/`, which Vercel serves (see `vercel.json`). It has no server code and needs no secrets.
 
 ## Keys and configuration
 
