@@ -6,10 +6,9 @@ import { fileURLToPath } from "node:url";
 import { Command, InvalidArgumentError, Option } from "commander";
 import pc from "picocolors";
 import { isAddress } from "@solana/kit";
-import { type Logger, checkCluster, loadUserEnv, parseSlots, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
+import { type Logger, checkCluster, loadUserEnv, parseSlots, runReplay, runTest, settings, stateProvider } from "./runner.js";
 import { explain, printTerminal } from "./report.js";
 import { printSummary } from "./terminal.js";
-import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { Rpc } from "./rpc.js";
 import { dumpProgram } from "./dump.js";
 import { MAX_WATCH_TX, runWatch } from "./watch.js";
@@ -73,21 +72,13 @@ const intArg = (v: string) => {
 program
   .command("test")
   .description(
-    "Replay real mainnet or devnet transactions with the baseline and candidate builds.\n" +
-      "  Market scenarios (recommended): --pool <address> picks the pool's biggest real liquidity events from CoinGecko.\n" +
-      "  Manual: --program <id> --slot <slots> tests the program's transactions in those slots.",
+    "Replay a program's real mainnet or devnet transactions from the slots you choose with the baseline and candidate builds.",
   )
-  .option("--pool <address>", "CoinGecko scenarios: test this pool's real liquidity events (PumpSwap, Meteora DAMM v2)")
-  .addOption(new Option("--kind <kind>", "with --pool: which events").choices(["remove", "add", "any"]).default("remove"))
-  .option("--min-usd <n>", "with --pool: only events above this USD size", positiveNumber)
-  .option("--limit <n>", "with --pool: how many events to test", intArg, 10)
-  .addOption(new Option("--rank <by>", "with --pool: pick the largest events or the most recent").choices(["volume", "recent"]).default("volume"))
-  .option("--scan <n>", "with --pool: how many recent events to fetch before ranking", intArg, 100)
-  .option("-p, --program <id>", "program id to test (with --pool: default is the pool account's owner)")
-  .option("-s, --slot <slots...>", "manual mode: slot numbers, e.g. 300000000 300000001 or a range 300000000-300000010")
-  .option("-t, --tx <signature>", "manual mode: only test this transaction (repeatable)", collect)
-  .option("-n, --max-tx <n>", "manual mode: max transactions per slot", intArg, 3)
-  .option("--include-failed", "manual mode: also test transactions that failed on chain", false)
+  .requiredOption("-p, --program <id>", "program id to test")
+  .requiredOption("-s, --slot <slots...>", "slot numbers, e.g. 300000000 300000001 or a range 300000000-300000010")
+  .option("-t, --tx <signature>", "only test this transaction (repeatable)", collect)
+  .option("-n, --max-tx <n>", "max transactions per slot", intArg, 3)
+  .option("--include-failed", "also test transactions that failed on chain", false)
   .option("-c, --candidate <file.so>", "candidate build to compare against the baseline")
   .option("-b, --baseline <file.so>", "baseline build (default: the program as deployed at each slot)")
   .addOption(new Option("--state <mode>", "account state source").choices(["auto", "archive", "latest"]).default("auto"))
@@ -101,20 +92,10 @@ program
     verbose = !!o.verbose;
     try {
       const common = { candidate: o.candidate, baseline: o.baseline, state: o.state, rpc: o.rpc, cluster: o.cluster, fixturesDir: o.fixtures, outDir: o.out };
-      let out;
-      if (o.pool) {
-        if (o.slot || o.tx) throw new Error("--pool picks slots and transactions from CoinGecko; drop --slot/--tx, or drop --pool for manual mode");
-        out = await runPoolTest(
-          { pool: o.pool, kind: o.kind, minUsd: o.minUsd, limit: o.limit, rank: o.rank, scan: o.scan, program: o.program, ...common },
-          log,
-        );
-      } else {
-        if (!o.program || !o.slot) throw new Error("give --pool <address> (CoinGecko scenarios), or --program <id> with --slot <slots>");
-        out = await runTest(
-          { program: o.program, slots: parseSlots(o.slot), signatures: o.tx, maxTx: o.maxTx, includeFailed: o.includeFailed, ...common },
-          log,
-        );
-      }
+      const out = await runTest(
+        { program: o.program, slots: parseSlots(o.slot), signatures: o.tx, maxTx: o.maxTx, includeFailed: o.includeFailed, ...common },
+        log,
+      );
       process.exit(finish(out, o));
     } catch (e) {
       fail(e);
@@ -135,37 +116,6 @@ program
     verbose = !!o.verbose;
     try {
       process.exit(finish(await runReplay({ fixtures, program: o.program, candidate: o.candidate, baseline: o.baseline, outDir: o.out }, log), o));
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-program
-  .command("events")
-  .description("Preview a pool's CoinGecko liquidity events (what `fly test --pool` would pick from)")
-  .requiredOption("--pool <address>", "pool address (PumpSwap or Meteora DAMM v2 on Solana)")
-  .addOption(new Option("--kind <kind>", "add, remove or any (default: any)").choices(["add", "remove", "any"]))
-  .option("--min-usd <n>", "only events above this USD volume", positiveNumber)
-  .option("-n, --limit <n>", "how many events", intArg, 10)
-  .option("--resolve-program", "look up the top-level programs each event's tx called (1 RPC call per event)", false)
-  .option("--json", "print JSON")
-  .action(async (o) => {
-    try {
-      if (!isAddress(o.pool)) throw new Error(`Not a valid pool address: ${o.pool}`);
-      const s = settings({ cluster: "mainnet" }); // CoinGecko pools are mainnet
-      if (!s.coingeckoKey) throw new Error("Set COINGECKO_API_KEY (Analyst plan or above) in ~/.config/fly/env or the environment");
-      const events = await liquidityEvents({ apiKey: s.coingeckoKey, pool: o.pool, kind: o.kind === "any" ? undefined : o.kind, minUsd: o.minUsd, limit: o.limit });
-      const programs = o.resolveProgram ? await resolvePrograms(new Rpc(s.rpcUrl), events) : events.map(() => []);
-      if (o.json) return console.log(JSON.stringify(events.map((e, i) => ({ ...e, programs: programs[i], attribution: credit })), null, 2));
-      if (!events.length) return console.log("No events for this pool.");
-      console.log(pc.dim(`${credit.label} · ${credit.url}`));
-      console.log(pc.dim("  slot         kind    usd          tx" + (o.resolveProgram ? "                                                                                       top-level programs (suggested --program)" : "")));
-      events.forEach((e, i) => {
-        console.log(`  ${String(e.slot).padEnd(12)} ${e.kind.padEnd(7)} ${e.volumeUsd.toFixed(2).padStart(11)}  ${e.signature.padEnd(88)}  ${programs[i].join(" ")}`);
-      });
-      console.log();
-      console.log(pc.dim("Test the biggest of these against your build:"));
-      console.log(`  fly test --pool ${o.pool}${o.kind ? ` --kind ${o.kind}` : " --kind any"}${o.minUsd ? ` --min-usd ${o.minUsd}` : ""} --candidate ./new.so`);
     } catch (e) {
       fail(e);
     }
@@ -320,7 +270,7 @@ const shown = (p: string) => {
 /** Print the run and return the CI exit code: 2 = the candidate broke a transaction that worked before; 1 = the run itself was incomplete. */
 function finish(out: Awaited<ReturnType<typeof runTest>>, o: { json?: boolean; verbose?: boolean }): number {
   clearStep();
-  if (o.json) console.log(JSON.stringify({ summary: out.summary, report: out.report, ...(out.summary.market ? { attribution: credit } : {}) }, null, 2));
+  if (o.json) console.log(JSON.stringify({ summary: out.summary, report: out.report }, null, 2));
   else if (o.verbose) printTerminal(out.ctx, out.results);
   else printSummary(out.ctx, out.results);
   console.error();

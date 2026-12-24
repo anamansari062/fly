@@ -12,8 +12,8 @@ const file = "examples/meteora/fixtures/cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1
 // no access to the deposit's logs, output balances or expected verdict.
 function setup() {
   const { fx } = loadFixture(file);
-  const pool = fx.markets![0].pool;
-  const account = fx.accounts.find(a => a.address === pool)!;
+  const account = fx.accounts.find(a => a.owner === fx.program && Buffer.from(a.data, "base64").length === 1112)!;
+  const pool = account.address;
   const original = account.data;
   const data = Buffer.from(original, "base64");
   const event = Buffer.alloc(196);
@@ -52,14 +52,15 @@ function setup() {
         preTokenBalances: balances, postTokenBalances: balances },
     };
   }};
-  return { fx, account, original, event, pre, history, rpc, calls };
+  const writable = new Set([pool]);
+  return { fx, account, original, event, pre, history, rpc, calls, writable };
 }
 
 test("Meteora restores the prior swap price across a verified fee claim without changing expected results", async () => {
-  const { fx, account, original, pre, history, rpc, calls } = setup();
+  const { fx, account, original, pre, history, rpc, calls, writable } = setup();
   const recorded = structuredClone(fx.onchain);
   history.unshift({ slot: fx.slot - 1, signature: "claim", err: null });
-  await restoreMeteoraPrice(fx, pre, rpc);
+  await restoreMeteoraPrice(fx, pre, rpc, writable);
   assert.equal(account.data, original);
   assert.deepEqual(fx.onchain, recorded);
   assert.match(fx.notes.at(-1)!, /finalized swap.*prior/);
@@ -79,20 +80,25 @@ test("Meteora leaves unknown, inconsistent or ambiguous history alone", async ()
     const sample = setup();
     change(sample);
     const before = sample.account.data;
-    await restoreMeteoraPrice(sample.fx, sample.pre, sample.rpc);
+    await restoreMeteoraPrice(sample.fx, sample.pre, sample.rpc, sample.writable);
     assert.equal(sample.account.data, before);
   }
 });
 
-test("archive, manual and unsupported pool captures require no extra RPC calls", async () => {
-  const { fx, pre, rpc, calls } = setup();
+test("read-only pools, archive captures, non-deposits and ambiguous pools require no extra RPC calls", async () => {
+  const { fx, account, pre, rpc, calls, writable } = setup();
+  await restoreMeteoraPrice(fx, pre, rpc, new Set());
   fx.state.kind = "archive";
-  await restoreMeteoraPrice(fx, pre, rpc);
+  await restoreMeteoraPrice(fx, pre, rpc, writable);
   fx.state.kind = "latest";
-  fx.markets![0].kind = "remove";
-  await restoreMeteoraPrice(fx, pre, rpc);
-  fx.markets = undefined;
-  await restoreMeteoraPrice(fx, pre, rpc);
+  const logs = fx.onchain.logs;
+  fx.onchain.logs = logs.map(l => l.replace("Instruction: AddLiquidity", "Instruction: RemoveLiquidity"));
+  await restoreMeteoraPrice(fx, pre, rpc, writable);
+  fx.onchain.logs = logs.map(l => l.replace("Instruction: AddLiquidity", "Instruction: Swap"));
+  await restoreMeteoraPrice(fx, pre, rpc, writable);
+  fx.onchain.logs = logs;
+  fx.accounts.push({ ...account, address: "11111111111111111111111111111112" });
+  await restoreMeteoraPrice(fx, pre, rpc, writable);
   assert.deepEqual(calls, []);
 });
 
@@ -109,7 +115,7 @@ test("Meteora tolerates missing innerInstructions and short instruction data", a
       return res;
     };
     const before = sample.account.data;
-    await restoreMeteoraPrice(sample.fx, sample.pre, sample.rpc);
+    await restoreMeteoraPrice(sample.fx, sample.pre, sample.rpc, sample.writable);
     assert.equal(sample.account.data, before);
     assert.ok(!sample.fx.notes.some((n) => n.includes("unavailable")), "should return cleanly without throwing");
   }

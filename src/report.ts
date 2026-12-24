@@ -3,22 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pc from "picocolors";
 import type { LogDiffLine, TxComparison, Verdict, Fidelity } from "./compare.js";
-import { credit, describeEvent, usd, type MarketEvent } from "./coingecko.js";
 import { stripControl } from "./fixture.js";
-
-/** How the transactions were chosen, when CoinGecko picked them. */
-export interface ScenarioInfo {
-  source: "coingecko";
-  pool: string;
-  poolName: string | null;
-  dex: string | null;
-  kind: "remove" | "add" | "any";
-  minUsd: number | null;
-  rank: "volume" | "recent";
-  eventsFetched: number;
-  eventsSelected: number;
-  usdSelected: number;
-}
 
 export interface RunContext {
   /** mainnet, devnet, or "chain" for a replay of fixtures from several clusters. Absent means mainnet. */
@@ -28,26 +13,15 @@ export interface RunContext {
   baselineLabel: string;
   candidateLabel: string | null;
   stateSource: string;
-  scenario?: ScenarioInfo;
   skipped: { slot: number; signature?: string; reason: string; incomplete?: boolean }[];
   startedAt: Date;
 }
 
-export function describeScenario(sc: ScenarioInfo): string {
-  const one = sc.eventsSelected === 1;
-  const what = (sc.kind === "remove" ? "withdrawal" : sc.kind === "add" ? "deposit" : "liquidity event") + (one ? "" : "s");
-  const pool = sc.poolName ? `${sc.poolName} (${short(sc.pool)})` : sc.pool;
-  return `CoinGecko: the ${one ? "" : `${sc.eventsSelected} `}${sc.rank === "volume" ? "largest" : "most recent"} ${what}${sc.minUsd ? ` over ${usd(sc.minUsd)}` : ""} on ${pool}${sc.dex ? ` · ${sc.dex}` : ""}, out of ${sc.eventsFetched} fetched (${usd(sc.usdSelected)} total)`;
-}
-
-const eventCell = (ms?: MarketEvent[]) => (ms ?? []).map((m) => `${m.kind === "remove" ? "withdraw" : "deposit"} ${usd(m.volumeUsd)}`).join(" + ");
-const usdOf = (r: TxComparison) => (r.markets ?? []).reduce((acc, m) => acc + m.volumeUsd, 0);
 // A raw comparison is still useful for diagnostics when the replay cannot be trusted.
 const covered = (r: TxComparison) =>
   r.fidelity.verdict !== "DIVERGED" && !r.fidelity.staleAccounts?.length &&
   !r.fidelity.balanceMismatches?.length && !r.baseline.setupError &&
-  r.diff?.verdict !== "NOT_RUN" && r.diff?.verdict !== "NOT_REACHED" &&
-  !(r.markets?.length && !r.baseline.ok);
+  r.diff?.verdict !== "NOT_RUN" && r.diff?.verdict !== "NOT_REACHED";
 
 export function rowStatus(r: TxComparison) {
   const conclusive = covered(r);
@@ -91,7 +65,7 @@ const FIDELITY_COLOR: Record<Fidelity, (s: string) => string> = {
   DIVERGED: pc.red,
 };
 
-export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "scenario" | "skipped" | "cluster">) {
+export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "skipped" | "cluster">) {
   const verdicts: Partial<Record<Verdict, number>> = {};
   const fidelity: Partial<Record<Fidelity, number>> = {};
   for (const r of results) {
@@ -105,33 +79,9 @@ export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "scena
   const missed = ctx?.skipped?.filter((k) => k.incomplete).length ?? 0;
   const baseCu = withDiff.reduce((s, r) => s + r.baseline.computeUnits, 0);
   const candCu = withDiff.reduce((s, r) => s + (r.candidate?.computeUnits ?? 0), 0);
-  // Market impact: how much real liquidity the tested events moved, and how much of it the candidate breaks.
-  // Only transactions the candidate actually ran count as tested; the rest are reported as untested.
-  const priced = results.filter((r) => r.markets?.length);
-  const sumUsd = (rs: TxComparison[]) => rs.reduce((acc, r) => acc + usdOf(r), 0);
-  const count = (rs: TxComparison[]) => rs.reduce((acc, r) => acc + r.markets!.length, 0);
-  const tested = priced.filter((r) => r.diff && covered(r));
-  const breakingRows = tested.filter((r) => r.diff!.verdict === "BREAKING");
-  // Failed captures have no comparison row, but are still part of a selected pool scenario.
-  const events = ctx?.scenario?.eventsSelected ?? count(priced);
-  const usdTotal = ctx?.scenario?.usdSelected ?? sumUsd(priced);
-  const untested = Math.max(0, events - count(tested));
-  const market = events ? {
-    events, usdTotal,
-    eventsTested: count(tested),
-    usdTested: sumUsd(tested),
-    eventsUntested: untested,
-    usdUntested: untested ? Math.max(0, usdTotal - sumUsd(tested)) : 0,
-    eventsDiverged: count(priced.filter((r) => r.fidelity.verdict === "DIVERGED")),
-    usdDiverged: sumUsd(priced.filter((r) => r.fidelity.verdict === "DIVERGED")),
-    eventsBreaking: count(breakingRows),
-    usdBreaking: sumUsd(breakingRows),
-    usdBehaviorChanged: sumUsd(tested.filter((r) => r.diff!.verdict === "BEHAVIOR_CHANGED")),
-    largestBreaking: breakingRows.flatMap((r) => r.markets!).sort((a, b) => b.volumeUsd - a.volumeUsd)[0] ?? null,
-  } : null;
   const hasCandidate = results.some((r) => r.diff);
   const outcome = breaking ? "BREAKING"
-    : !results.length || inconclusive || missed || (hasCandidate && untested) ? "INCONCLUSIVE"
+    : !results.length || inconclusive || missed ? "INCONCLUSIVE"
     : !hasCandidate ? "BASELINE"
     : withDiff.some((r) => r.diff!.verdict !== "IDENTICAL" || !r.candidate?.ok) ? "REVIEW"
     : "IDENTICAL";
@@ -139,35 +89,14 @@ export function summarize(results: TxComparison[], ctx?: Pick<RunContext, "scena
     outcome, inconclusive, missed, transactions: results.length, fidelity, verdicts, breaking,
     notRun: verdicts.NOT_RUN ?? 0,
     computeUnits: withDiff.length ? { baseline: baseCu, candidate: candCu, delta: candCu - baseCu, pct: baseCu ? ((candCu - baseCu) / baseCu) * 100 : 0 } : null,
-    market,
     cluster: ctx?.cluster ?? "mainnet",
   };
 }
 
-export function marketVerdict(s: ReturnType<typeof summarize>): { tone: "bad" | "warn" | "good"; text: string } | null {
-  const m = s.market;
-  if (!m) return null;
-  const ev = (n: number) => `${n} event${n === 1 ? "" : "s"}`;
-  const gap = m.eventsUntested ? ` ${ev(m.eventsUntested)} (${usd(m.usdUntested)}) excluded from the comparison.` : "";
-  if (s.breaking) {
-    const what = m.eventsBreaking
-      ? `breaks ${ev(m.eventsBreaking)} worth ${usd(m.usdBreaking)}${m.eventsBreaking > 1 && m.largestBreaking ? ` (largest: ${describeEvent(m.largestBreaking)})` : ""}`
-      : `breaks ${s.breaking} transaction${s.breaking === 1 ? "" : "s"}`;
-    return { tone: "bad", text: `candidate ${what}.${gap}` };
-  }
-  if (s.outcome === "INCONCLUSIVE" || m.eventsUntested) return {
-    tone: "warn", text: gap ? `Fly excluded ${ev(m.eventsUntested)} worth ${usd(m.usdUntested)} from the comparison.` : "Some transactions could not be verified.",
-  };
-  if (s.outcome === "REVIEW") return { tone: "warn", text: `review the differences across ${ev(m.eventsTested)} tested. No new failures were confirmed.` };
-  return { tone: "good", text: `identical results for ${ev(m.eventsTested)} tested.` };
-}
-
 /** One run-level explanation shared by the CLI, saved reports and web UI. */
 export function explain(s: ReturnType<typeof summarize>, candidate: boolean) {
-  const market = candidate && marketVerdict(s);
   const diverged = s.fidelity.DIVERGED ?? 0;
   const warning = diverged ? ` ${diverged} baseline replay${diverged === 1 ? "" : "s"} disagreed with ${s.cluster}. Check historical account state.` : "";
-  if (market) return market.text[0].toUpperCase() + market.text.slice(1) + warning;
   if (!s.transactions) return "No transactions were replayed. Check the skipped transactions.";
   if (s.breaking) return `The candidate failed on ${s.breaking} transaction${s.breaking === 1 ? "" : "s"} that succeeded on the baseline.` + warning;
   if (s.outcome === "INCONCLUSIVE") return "Some transactions could not be verified. Review the replay details before relying on this run." + warning;
@@ -201,8 +130,6 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   const s = summarize(results, ctx);
   console.log();
   console.log(pc.bold("Fly report"));
-  if (s.market) console.log(pc.dim(`  ${credit.label} · ${credit.url}`));
-  if (ctx.scenario) console.log(`  scenarios  ${stripControl(describeScenario(ctx.scenario))}`);
   if (ctx.cluster && ctx.cluster !== "mainnet") console.log(`  cluster    ${ctx.cluster}`);
   console.log(`  program    ${stripControl(ctx.program)}`);
   console.log(`  slots      ${ctx.slots.join(", ")}`);
@@ -211,10 +138,8 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   console.log(`  state      ${stripControl(ctx.stateSource)}`);
   console.log();
 
-  const hasMarket = results.some((r) => r.markets?.length);
-  const header = [...(hasMarket ? ["market event"] : []), "slot", "tx", "on-chain", "replay fidelity", "verdict", "CU base → cand", "Δ CU"];
+  const header = ["slot", "tx", "on-chain", "replay fidelity", "verdict", "CU base → cand", "Δ CU"];
   const rows = results.map((r) => [
-    ...(hasMarket ? [stripControl(eventCell(r.markets))] : []),
     String(r.slot),
     short(stripControl(r.signature)),
     r.onchain.ok ? "ok" : "err",
@@ -235,7 +160,6 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
     const interesting = r.diff && r.diff.verdict !== "IDENTICAL";
     if (!interesting && r.fidelity.verdict === "EXACT") continue;
     console.log(pc.bold(`  ${r.slot} ${short(stripControl(r.signature), 10)}`));
-    for (const m of r.markets ?? []) console.log(`    market: ${stripControl(describeEvent(m))} · ${stripControl(m.timestamp)}`);
     if (r.fidelity.verdict !== "EXACT") {
       const parts = [];
       if (!r.fidelity.statusMatch) parts.push(`status on-chain=${stripControl(r.onchain.err ?? "ok")} replay=${stripControl(r.baseline.err ?? "ok")}`);
@@ -272,9 +196,6 @@ export function printTerminal(ctx: RunContext, results: TxComparison[]) {
   console.log(`  ${pc.bold(String(s.transactions))} tx replayed   fidelity: ${f || "-"}   ${v ? `raw verdicts: ${v}` : ""}`);
   if (s.computeUnits) console.log(`  total CU ${num(s.computeUnits.baseline)} → ${num(s.computeUnits.candidate)} (${signed(s.computeUnits.delta)}, ${s.computeUnits.pct.toFixed(2)}%)`);
   console.log(`  ${s.outcome}  ${stripControl(explain(s, !!ctx.candidateLabel))}`);
-  if (s.market) {
-    console.log(`  market: ${s.market.events} selected (${usd(s.market.usdTotal)}), ${s.market.eventsTested} compared (${usd(s.market.usdTested)})`);
-  }
 }
 
 // ---------------------------------------------------------------- markdown
@@ -283,9 +204,7 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   const s = summarize(results, ctx);
   const out: string[] = [];
   out.push(`# Fly upgrade report`, "");
-  if (s.market) out.push(`[${credit.label}](${credit.url}) · USD figures reflect historical event values. Totals use unrounded amounts.`, "");
   out.push(`| | |`, `|---|---|`);
-  if (ctx.scenario) out.push(`| Scenarios | ${md(describeScenario(ctx.scenario))} |`);
   out.push(`| Cluster | ${md(ctx.cluster ?? "mainnet")} |`);
   out.push(`| Program | ${code(ctx.program)} |`);
   out.push(`| Slots | ${ctx.slots.join(", ")} |`);
@@ -299,26 +218,13 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   out.push(`- Replay fidelity (baseline vs chain): ${Object.entries(s.fidelity).map(([k, n]) => `${k} ${n}`).join(", ") || "-"}`);
   if (Object.keys(s.verdicts).length) out.push(`- Raw candidate verdicts: ${Object.entries(s.verdicts).map(([k, n]) => `**${k}** ${n}`).join(", ")}`);
   if (s.computeUnits) out.push(`- Compute units: ${num(s.computeUnits.baseline)} → ${num(s.computeUnits.candidate)} (${signed(s.computeUnits.delta)}, ${s.computeUnits.pct.toFixed(2)}%)`);
-  if (s.market) {
-    const m = s.market;
-    const events = (count: number) => count === 1 ? "event" : "events";
-    if (ctx.candidateLabel) {
-      out.push(`- Fly compared **${m.eventsTested} of ${m.events}** selected ${events(m.events)} worth **${md(usd(m.usdTested))}**`);
-      if (m.eventsUntested) out.push(`- Fly excluded ${m.eventsUntested} ${events(m.eventsUntested)} worth ${md(usd(m.usdUntested))}`);
-      if (m.eventsBreaking) out.push(`- The new build rejected **${m.eventsBreaking}** ${events(m.eventsBreaking)} worth **${md(usd(m.usdBreaking))}**`);
-    } else {
-      out.push(`- Selected **${m.events}** liquidity ${events(m.events)} worth **${md(usd(m.usdTotal))}**`);
-    }
-    if (ctx.candidateLabel && s.market.usdBehaviorChanged) out.push(`- It changes the outcome of another ${md(usd(s.market.usdBehaviorChanged))} (BEHAVIOR\\_CHANGED)`);
-  }
   out.push("");
 
-  const hasMarket = results.some((r) => r.markets?.length);
-  out.push(`| ${hasMarket ? "Market event | " : ""}Slot | Transaction | On-chain | Fidelity | Verdict | CU baseline | CU candidate | Δ |`);
-  out.push(`|${hasMarket ? "---|" : ""}---|---|---|---|---|---|---|---|`);
+  out.push(`| Slot | Transaction | On-chain | Fidelity | Verdict | CU baseline | CU candidate | Δ |`);
+  out.push(`|---|---|---|---|---|---|---|---|`);
   for (const r of results) {
     out.push(
-      `| ${hasMarket ? `${md(eventCell(r.markets)) || "-"} | ` : ""}${r.slot} | [\`${short(r.signature)}\`](https://solscan.io/tx/${r.signature}) | ${r.onchain.ok ? "ok" : "err"} | ${r.fidelity.verdict} | ${rowStatus(r).comparison ?? "-"} | ${num(r.baseline.computeUnits)} | ${r.candidate ? num(r.candidate.computeUnits) : "-"} | ${r.diff ? signed(r.diff.cuDelta) : "-"} |`,
+      `| ${r.slot} | [\`${short(r.signature)}\`](https://solscan.io/tx/${r.signature}) | ${r.onchain.ok ? "ok" : "err"} | ${r.fidelity.verdict} | ${rowStatus(r).comparison ?? "-"} | ${num(r.baseline.computeUnits)} | ${r.candidate ? num(r.candidate.computeUnits) : "-"} | ${r.diff ? signed(r.diff.cuDelta) : "-"} |`,
     );
   }
   out.push("");
@@ -326,9 +232,6 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   out.push(`## Transactions`, "");
   for (const r of results) {
     out.push(`### Slot ${r.slot} · \`${short(r.signature, 10)}\``, "");
-    for (const m of r.markets ?? []) {
-      out.push(`**Market event:** ${md(describeEvent(m))} · ${md(m.timestamp)}${m.from ? ` · by ${code(m.from)}` : ""}${m.poolName ? ` · ${md(m.poolName)}` : ""}`, "");
-    }
     out.push(`Fixture: ${code(r.fixturePath)}`, "");
     out.push(`| | On-chain | Baseline replay | Candidate replay |`, `|---|---|---|---|`);
     out.push(`| Status | ${md(r.onchain.err ?? "ok")} | ${md(r.baseline.err ?? "ok")} | ${r.candidate ? md(r.candidate.err ?? "ok") : "-"} |`);
@@ -389,7 +292,7 @@ export function toMarkdown(ctx: RunContext, results: TxComparison[]): string {
   out.push(`## How to read this`, "");
   out.push(`- **Fidelity** checks the baseline replay against what actually happened on chain. \`EXACT\` means: same status and error, same compute units, identical logs, every snapshotted account's lamports equal the chain's pre-transaction balance, and (for successful replays) every lamport change matches. New captures also compare recorded SPL token amounts when available. Other account data cannot be checked. \`DIVERGED\` means the status, error or recorded token amounts disagree with ${ctx.cluster ?? "mainnet"}. Its candidate verdict is diagnostic only.`);
   out.push(`- **Verdict** compares the candidate against the baseline on identical inputs: \`IDENTICAL\` → \`CU_CHANGED\` → \`LOGS_CHANGED\` → \`BEHAVIOR_CHANGED\` (different account state, return data or error) → \`BREAKING\` (baseline succeeded, candidate failed). \`NOT_REACHED\` means the transaction failed before it called the program, so nothing was compared.`);
-  out.push(`- Latest state is approximate. Archive snapshots use the start of the slot. Earlier transactions in that slot are not applied. Inconclusive rows are excluded from confirmed regressions, compute totals and compared market value.`);
+  out.push(`- Latest state is approximate. Archive snapshots use the start of the slot. Earlier transactions in that slot are not applied. Inconclusive rows are excluded from confirmed regressions and compute totals.`);
   return out.join("\n");
 }
 
@@ -411,7 +314,6 @@ export function toJson(ctx: RunContext, results: TxComparison[]) {
     ...ctx,
     startedAt: formatStartedAt(ctx.startedAt),
     summary,
-    ...(summary.market ? { attribution: credit } : {}),
     explanation: explain(summary, !!ctx.candidateLabel),
     results: results.map((r) => ({ ...r, ...rowStatus(r), baseline: strip(r.baseline), candidate: strip(r.candidate) })),
   };

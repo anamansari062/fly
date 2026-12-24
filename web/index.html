@@ -21,51 +21,18 @@
     <main class="wrap">
       <form id="f-test" class="sheet" novalidate>
         <fieldset>
-          <div class="modes" role="radiogroup" aria-label="Test mode">
-            <label>
-              <input type="radio" name="mode" id="mode-pool" value="pool" checked />
-              <span><i data-icon="bolt"></i>Super mode with CoinGecko</span>
-            </label>
-            <label>
-              <input type="radio" name="mode" id="mode-manual" value="manual" />
-              <span>Manual</span>
-            </label>
-          </div>
-
-          <p class="hint" id="unavailable" role="status" hidden>
-            Use the saved example without a key. For live pools, set <code>COINGECKO_API_KEY</code> and restart Fly.
-          </p>
           <div id="test-inputs">
             <div class="field">
               <div class="label">
-                <label for="pool">Pool address</label>
-                <label for="program" hidden>Program ID</label>
+                <label for="program">Program ID</label>
                 <button type="button" class="link" id="example-test">Use example</button>
               </div>
-              <div id="pool-fields">
-                <input
-                  id="pool"
-                  name="pool"
-                  type="text"
-                  required
-                  spellcheck="false"
-                  autocapitalize="none"
-                  autocomplete="off"
-                  aria-describedby="pool-hint pool-error"
-                  placeholder="PumpSwap or Meteora DAMM v2"
-                />
-                <p class="hint" id="pool-hint">
-                  Fly scans up to 100 recent deposits and withdrawals and tests the 10 largest by USD value.
-                </p>
-                <p class="error" id="pool-error" hidden></p>
-              </div>
-              <div id="program-fields" hidden>
+              <div id="program-fields">
                 <input
                   id="program"
                   name="program"
                   type="text"
                   required
-                  disabled
                   spellcheck="false"
                   autocapitalize="none"
                   autocomplete="off"
@@ -75,14 +42,13 @@
                 <p class="error" id="program-error" hidden></p>
               </div>
             </div>
-            <div class="field" id="slot-fields" hidden>
+            <div class="field" id="slot-fields">
               <label for="slots">Slots</label>
               <input
                 id="slots"
                 name="slots"
                 type="text"
                 required
-                disabled
                 spellcheck="false"
                 autocomplete="off"
                 aria-describedby="slots-hint slots-error"

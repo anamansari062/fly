@@ -7,7 +7,6 @@ import pc from "picocolors";
 import type { LogDiffLine, TxComparison } from "./compare.js";
 import type { RunResult } from "./simulate.js";
 import { type RunContext, explain, rowStatus, summarize } from "./report.js";
-import { credit, describeEvent, usd, type MarketEvent } from "./coingecko.js";
 import { stripControl } from "./fixture.js";
 
 /** Well-known programs, so the header says what is being tested instead of only an address. */
@@ -56,7 +55,6 @@ function inconclusiveReason(r: TxComparison, chain: string): string {
   if (r.fidelity.verdict === "DIVERGED") return `baseline ≠ ${chain}`;
   if (r.fidelity.staleAccounts?.length) return "stale account snapshot";
   if (r.fidelity.balanceMismatches?.length) return `balances ≠ ${chain}`;
-  if (r.markets?.length && !r.baseline.ok) return "baseline replay failed";
   return "replay not trusted";
 }
 
@@ -86,14 +84,6 @@ export function classify(r: TxComparison, hasCandidate: boolean, chain = "mainne
     case "NOT_RUN": return { mark: pc.gray("·"), label: pc.gray("not run"), note: pc.dim(stripControl(r.candidate?.setupError ?? "build did not load")), detail: false };
   }
 }
-
-const kindWord = (m: MarketEvent) => (m.kind === "remove" ? "withdrawal" : "deposit");
-const eventCell = (ms?: MarketEvent[]) => {
-  if (!ms?.length) return null;
-  const total = ms.reduce((a, m) => a + m.volumeUsd, 0);
-  const kinds = [...new Set(ms.map(kindWord))];
-  return { kind: kinds.length === 1 ? kinds[0] : "liquidity", usd: usd(total) };
-};
 
 /** Wrap one log line to the terminal, with a hanging indent so wrapped text stays under its marker. */
 function wrap(text: string, width: number, indent: number): string[] {
@@ -139,7 +129,6 @@ function resultCell(run: { ok: boolean; err: string | null; logs: string[] } | n
 function detailBlock(r: TxComparison, row: Row, width: number, chain: string): string[] {
   const out: string[] = [];
   out.push(`  ${row.mark} ${pc.bold(row.label.replace(ANSI, ""))}  ${pc.dim(`${short(stripControl(r.signature), 10)} · slot ${r.slot}`)}`);
-  for (const m of r.markets ?? []) out.push(pc.dim(`    ${stripControl(describeEvent(m))} · ${stripControl(m.timestamp.replace("T", " ").replace(/:\d\dZ$/, " UTC"))}`));
   out.push("");
   const runs = [
     [chain, resultCell(r.onchain), r.onchain.computeUnits, ""],
@@ -176,13 +165,7 @@ function detailBlock(r: TxComparison, row: Row, width: number, chain: string): s
 function headline(s: ReturnType<typeof summarize>, results: TxComparison[], hasCandidate: boolean): string {
   const n = s.transactions;
   if (s.breaking) {
-    const m = s.market;
-    const broken = results.filter((r) => r.diff?.verdict === "BREAKING" && rowStatus(r).conclusive);
-    const kinds = [...new Set(broken.flatMap((r) => r.markets ?? []).map(kindWord))];
-    const money = m?.eventsBreaking
-      ? ` · ${usd(m.usdBreaking)} of ${usd(m.usdTested)} in real ${kinds.length === 1 ? `${kinds[0]}s` : "liquidity events"}`
-      : "";
-    return `${s.breaking} of ${plural(n, "transaction")} now ${s.breaking === 1 ? "fails" : "fail"}${money}`;
+    return `${s.breaking} of ${plural(n, "transaction")} now ${s.breaking === 1 ? "fails" : "fail"}`;
   }
   if (s.outcome === "IDENTICAL") return `all ${plural(n, "transaction")} behaved the same`;
   if (s.outcome === "REVIEW") {
@@ -229,21 +212,11 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
 
   // ---- header: what ran against what
   const programs = ctx.program.split(", ").filter(Boolean);
-  const markets = results.flatMap((r) => r.markets ?? []);
   out.push("");
   out.push(`  ${pc.bold("fly")} ${pc.dim("·")} replaying ${plural(results.length, `${chain === "chain" ? "on-chain" : chain} transaction`)}${hasCandidate ? " against your build" : pc.dim(" · baseline only, checking replay accuracy")}`);
   out.push("");
   const field = (k: string, v: string) => out.push(`  ${pc.dim(pad(k, 10))} ${v}`);
   field("program", programs.map((p) => { const clean = stripControl(p); return KNOWN_PROGRAMS[clean] ? `${KNOWN_PROGRAMS[clean]}  ${pc.dim(short(clean))}` : clean; }).join(", ") || pc.dim("none"));
-  if (markets.length) {
-    const kinds = [...new Set(markets.map(kindWord))];
-    const pools = [...new Set(markets.map((m) => m.poolName).filter(Boolean))];
-    const total = s.market?.usdTotal ?? markets.reduce((a, m) => a + m.volumeUsd, 0);
-    const what = kinds.length === 1 ? plural(markets.length, kinds[0]) : plural(markets.length, "liquidity event");
-    field("traffic", `${what}${pools.length === 1 ? ` · ${stripControl(pools[0]!)}` : ""} · ${usd(total)}  ${pc.dim(credit.label)}`);
-  } else if (ctx.scenario) {
-    field("traffic", `${stripControl(ctx.scenario.poolName ?? short(ctx.scenario.pool))}  ${pc.dim(credit.label)}`);
-  }
   field("baseline", /^build recorded/.test(stripControl(ctx.baselineLabel)) ? `${chain === "chain" ? "on-chain" : chain} build, as recorded` : buildLabel(ctx.baselineLabel));
   if (hasCandidate) field("candidate", buildLabel(ctx.candidateLabel!));
   const cleanState = stripControl(ctx.stateSource);
@@ -253,10 +226,7 @@ export function renderSummary(ctx: RunContext, results: TxComparison[], opts: Su
 
   // ---- one line per transaction
   const rows = results.map((r) => ({ r, row: classify(r, hasCandidate, chain) }));
-  const what = rows.map(({ r }) => {
-    const e = eventCell(r.markets);
-    return e ? { a: e.kind, b: e.usd } : { a: "slot", b: String(r.slot) };
-  });
+  const what = rows.map(({ r }) => ({ a: "slot", b: String(r.slot) }));
   const wa = Math.max(0, ...what.map((x) => x.a.length));
   const wb = Math.max(0, ...what.map((x) => x.b.length));
   const wl = Math.max(0, ...rows.map(({ row }) => vis(row.label)));

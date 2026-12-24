@@ -210,16 +210,6 @@ video {
   list-style: none;
   font-size: 14px;
 }
-footer {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px 20px;
-  margin-top: 18px;
-  padding: 0 4px;
-  font-size: 13px;
-  color: var(--sub);
-}
 
 @media (max-width: 1070px) {
   header:before {

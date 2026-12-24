@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { getBase58Decoder } from "@solana/kit";
-import { AMOUNT, isUsd, type MarketEvent } from "./coingecko.js";
 import type { StateKind } from "./state.js";
 import type { Cluster } from "./cluster.js";
 
@@ -55,9 +54,6 @@ export interface Fixture {
   programs: FixtureProgram[];
   /** Keys deliberately not snapshotted (builtins, sysvars, native programs): LiteSVM supplies them. */
   omitted?: string[];
-  /** The CoinGecko liquidity event this transaction executed, when the scenario came from a pool. */
-  /** CoinGecko liquidity events this transaction executed (usually one). */
-  markets?: MarketEvent[];
   notes: string[];
 }
 
@@ -177,25 +173,8 @@ const isU64 = (v: unknown) => isUint(v) && (v as string).length <= 20 && BigInt(
 /** Program ELFs live in the fixture tree's programs/ folder, named by hash. Nothing else is accepted. */
 const PROGRAM_FILE = /^(\.\.\/)?programs\/[0-9a-f]{64}\.so$/;
 
-const isStrOrNull = (v: unknown, max = 120) => v === null || (typeof v === "string" && v.length <= max);
 /** Display text: bounded, and no control characters (terminal escapes, line breaks). */
 const isText = (v: unknown, max: number) => typeof v === "string" && v.length <= max && !/[\p{Cc}\p{Cf}]/u.test(v);
-const isTextOrNull = (v: unknown, max = 120) => v === null || isText(v, max);
-const isAddrOrEmpty = (v: unknown) => v === "" || isAddr(v);
-
-function validateMarket(m: any, fail: (what: string) => never) {
-  if (!m || m.source !== "coingecko") fail("market.source");
-  if (!isText(m.id, 200) || !m.id) fail("market.id");
-  if (!isAddr(m.pool) || !isTextOrNull(m.poolName) || !isTextOrNull(m.dex)) fail("market pool");
-  if (m.kind !== "add" && m.kind !== "remove") fail("market.kind");
-  if (!isUsd(m.volumeUsd)) fail("market.volumeUsd");
-  if (!isText(m.timestamp, 40) || !isAddrOrEmpty(m.from)) fail("market time/from");
-  for (const side of [m.base, m.quote]) {
-    if (!side || !isAddrOrEmpty(side.token) || !isTextOrNull(side.symbol, 40)) fail("market token");
-    if (typeof side.amount !== "string" || !AMOUNT.test(side.amount) || !Number.isFinite(Number(side.amount))) fail("market amount");
-    if (!(side.priceUsd === null || isUsd(side.priceUsd))) fail("market price");
-  }
-}
 
 /** Fixtures can come from anywhere (a PR, a teammate), so check every field before trusting it. */
 export function validateFixture(fx: any): asserts fx is Fixture {
@@ -260,23 +239,7 @@ export function validateFixture(fx: any): asserts fx is Fixture {
     }
   }
   if (fx.omitted !== undefined && !(Array.isArray(fx.omitted) && fx.omitted.every(isAddr))) fail("omitted");
-  if (fx.markets !== undefined) {
-    if (!Array.isArray(fx.markets) || fx.markets.length > 50) fail("markets");
-    for (const m of fx.markets) validateMarket(m, fail);
-  }
   if (!Array.isArray(fx.notes) || fx.notes.length > 100 || !fx.notes.every((n: unknown) => typeof n === "string" && n.length <= 1000)) fail("notes");
-}
-
-/** CoinGecko events saved in an existing, valid fixture for the same transaction, if any. */
-export function previousMarkets(path: string, signature: string): MarketEvent[] | undefined {
-  if (!existsSync(path)) return undefined;
-  try {
-    const old = JSON.parse(readFileSync(path, "utf8"));
-    validateFixture(old);
-    return old.signature === signature && old.markets?.length ? old.markets : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function loadFixture(path: string): { fx: Fixture; dir: string } {

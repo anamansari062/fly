@@ -3,7 +3,6 @@ import { getBase58Decoder, getCompiledTransactionMessageDecoder, getTransactionD
 import { Rpc } from "./rpc.js";
 import { restoreMeteoraPrice } from "./meteora.js";
 import type { RawAccount, StateProvider } from "./state.js";
-import type { MarketEvent } from "./coingecko.js";
 import type { Cluster } from "./cluster.js";
 import {
   type Fixture,
@@ -15,7 +14,6 @@ import {
   storeProgram,
   trimElf,
   alignLamportsToChain, alignTokenAmounts, tokenBalances,
-  previousMarkets,
 } from "./fixture.js";
 
 export const LOADER_UPGRADEABLE = "BPFLoaderUpgradeab1e11111111111111111111111";
@@ -215,8 +213,6 @@ export async function captureFixture(params: {
   epochSchedule: EpochSchedule;
   /** Unix time of the epoch's first block, if known. */
   epochStartTimestamp?: number | null;
-  /** The CoinGecko event this tx executed, if the scenario came from a pool. */
-  markets?: MarketEvent[];
   historyRpc?: Rpc;
   /** Recorded in the fixture so replays are labelled with the right cluster. Default mainnet. */
   cluster?: Cluster;
@@ -327,7 +323,6 @@ export async function captureFixture(params: {
     accounts: fxAccounts,
     programs: relativizePrograms(path, programs),
     omitted: [...omitted],
-    ...(params.markets?.length ? { markets: params.markets } : {}),
     notes,
   };
   if (state.kind === "latest") {
@@ -335,12 +330,10 @@ export async function captureFixture(params: {
     if (note) fx.notes.push(note);
     const pre = tokenBalances(tx.accountKeys, tx.meta.preTokenBalances ?? []);
     alignTokenAmounts(fx, pre);
-    if (params.historyRpc) await restoreMeteoraPrice(fx, pre, params.historyRpc);
-  }
-  // Re-capturing the same transaction manually must not erase the CoinGecko events a pool run recorded.
-  if (!fx.markets) {
-    const previous = previousMarkets(path, fx.signature);
-    if (previous) fx.markets = previous;
+    if (params.historyRpc) {
+      const writable = new Set(tx.accountKeys.filter((_, i) => tx.writable[i]));
+      await restoreMeteoraPrice(fx, pre, params.historyRpc, writable);
+    }
   }
   if (state.notes) fx.notes.push(...state.notes(tx.signature));
   if (params.save !== false) saveFixture(path, fx);

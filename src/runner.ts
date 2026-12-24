@@ -10,14 +10,13 @@ import { type EpochSchedule, captureFixture, epochOf, epochStartTime, fetchBlock
 import { type Fixture, loadFixture, sha256 } from "./fixture.js";
 import { baselineElf, runFixture } from "./simulate.js";
 import { type TxComparison, compare } from "./compare.js";
-import { type RunContext, type ScenarioInfo, rowStatus, summarize, writeReports } from "./report.js";
-import { type MarketEvent, type Rank, liquidityEvents, poolInfo, selectEvents, toMarketEvent, usd } from "./coingecko.js";
+import { type RunContext, rowStatus, summarize, writeReports } from "./report.js";
 
 export { CLUSTERS, type Cluster, PUBLIC_RPC, envKey, parseCluster } from "./cluster.js";
 
 export type Logger = (level: "info" | "warn" | "step", msg: string) => void;
 
-const ALLOWED_ENV_KEY = /^(?:FLY_[A-Z0-9_]+|ALCHEMY_API_KEY|COINGECKO_API_KEY)$/;
+const ALLOWED_ENV_KEY = /^(?:FLY_[A-Z0-9_]+|ALCHEMY_API_KEY)$/;
 
 /** Load keys from a file outside the project: $FLY_ENV_FILE or ~/.config/fly/env. Real env vars win. */
 export function loadUserEnv() {
@@ -41,7 +40,6 @@ export interface Settings {
   cluster: Cluster;
   rpcUrl: string;
   archiveUrl: string | null;
-  coingeckoKey: string | null;
   /** Yellowstone gRPC endpoint for `fly watch`, and its x-token if the provider uses one. */
   grpcUrl: string | null;
   grpcToken: string | null;
@@ -59,7 +57,6 @@ export function settings(overrides: { rpc?: string; cluster?: Cluster } = {}): S
     cluster,
     rpcUrl: overrides.rpc || env("RPC_URL") || PUBLIC_RPC[cluster],
     archiveUrl: env("ARCHIVE_URL") || (alchemy ? `https://solana-mainnet.g.alchemy.com/v2/${alchemy}` : null),
-    coingeckoKey: process.env.COINGECKO_API_KEY || null,
     grpcUrl: env("GRPC_URL"),
     grpcToken: env("GRPC_TOKEN"),
   };
@@ -198,8 +195,6 @@ export interface RunOutput {
 interface Target {
   slot: number;
   signatures?: string[];
-  /** CoinGecko events per signature, attached to the fixture and the report row. */
-  market?: Map<string, MarketEvent[]>;
 }
 
 interface CoreOptions {
@@ -214,7 +209,6 @@ interface CoreOptions {
   cluster?: Cluster;
   fixturesDir?: string;
   outDir?: string;
-  scenario?: ScenarioInfo;
   signal?: AbortSignal;
 }
 
@@ -251,7 +245,7 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
     for (const sig of signatures ?? []) requested.set(sig, slot);
   }
 
-  const perTarget = await mapLimit(opts.targets, 3, async ({ slot, signatures, market }) => {
+  const perTarget = await mapLimit(opts.targets, 3, async ({ slot, signatures }) => {
     if (opts.signal?.aborted) throw opts.signal.reason ?? new Error("Aborted");
     const tResults: TxComparison[] = [];
     const tSkipped: RunContext["skipped"] = [];
@@ -294,7 +288,6 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
           state,
           epochSchedule,
           epochStartTimestamp,
-          markets: market?.get(tx.signature),
           historyRpc: rpc,
           cluster: s.cluster,
           fixturesDir,
@@ -335,7 +328,6 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
     baselineLabel: baseline?.label ?? (state.kind === "archive" ? "on-chain build before each slot" : "current on-chain build"),
     candidateLabel: candidate?.label ?? null,
     stateSource: state.describe(slots[0]).replace(/slot \d+/, "slot − 1"),
-    ...(opts.scenario ? { scenario: opts.scenario } : {}),
     skipped,
     startedAt,
   };
@@ -347,138 +339,6 @@ async function runTargets(opts: CoreOptions, log: Logger): Promise<RunOutput> {
 export async function runTest(opts: TestOptions, log: Logger): Promise<RunOutput> {
   const targets = opts.slots.map((slot) => ({ slot, signatures: opts.signatures?.length ? opts.signatures : undefined }));
   return runTargets({ ...opts, targets, maxTx: opts.maxTx ?? 3 }, log);
-}
-
-export interface PoolTestOptions {
-  pool: string;
-  network?: string;
-  /** Which events: withdrawals (default), deposits, or both. */
-  kind?: "remove" | "add" | "any";
-  minUsd?: number;
-  /** How many events to test. */
-  limit?: number;
-  /** How many recent events to fetch before ranking. */
-  scan?: number;
-  rank?: Rank;
-  cluster?: Cluster;
-  /** Override the program under test (default: the pool account's owner). */
-  program?: string;
-  candidate?: string;
-  baseline?: string;
-  state?: StateMode;
-  rpc?: string;
-  fixturesDir?: string;
-  outDir?: string;
-  signal?: AbortSignal;
-}
-
-/**
- * Shared by the CLI and the web API: explicit values must be valid (no silent defaults or clamping);
- * only omitted values get defaults.
- */
-export function poolOptions(o: Pick<PoolTestOptions, "pool" | "program" | "kind" | "minUsd" | "limit" | "scan" | "rank">) {
-  if (!isAddress(o.pool)) throw new Error(`Not a valid pool address: ${o.pool}`);
-  if (o.program !== undefined && !isAddress(o.program)) throw new Error(`Not a valid program id: ${o.program}`);
-  const kind = o.kind ?? "remove";
-  if (!["remove", "add", "any"].includes(kind)) throw new Error(`--kind must be remove, add or any (got ${kind})`);
-  const rank: Rank = o.rank ?? "volume";
-  if (!["volume", "recent"].includes(rank)) throw new Error(`--rank must be volume or recent (got ${rank})`);
-  if (o.minUsd !== undefined && !(Number.isFinite(o.minUsd) && o.minUsd > 0)) throw new Error(`--min-usd must be a positive number (got ${o.minUsd})`);
-  const limit = o.limit ?? 10;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error(`--limit must be an integer from 1 to 50 (got ${o.limit})`);
-  const scan = o.scan ?? Math.max(100, limit);
-  if (!Number.isSafeInteger(scan) || scan < limit || scan > 500) throw new Error(`--scan must be an integer from --limit (${limit}) to 500 (got ${o.scan})`);
-  return { kind, rank, minUsd: o.minUsd, limit, scan };
-}
-
-/** The pool account's owner is the AMM program that executes its liquidity events. */
-async function poolProgram(rpc: Rpc, pool: string, signal?: AbortSignal): Promise<string> {
-  const res = await rpc.call(
-    "getAccountInfo",
-    [pool, { encoding: "base64", dataSlice: { offset: 0, length: 0 }, commitment: "confirmed" }],
-    5,
-    60_000,
-    { signal },
-  );
-  const owner = res?.value?.owner;
-  if (!owner) throw new Error(`Pool ${pool} not found on chain; pass --program explicitly`);
-  return owner;
-}
-
-/**
- * CoinGecko-driven test: fetch the pool's real liquidity events, rank them (biggest first), and replay
- * each event's exact transaction against the baseline and candidate builds of the pool's program.
- */
-export async function runPoolTest(opts: PoolTestOptions, log: Logger): Promise<RunOutput> {
-  const { kind, rank, limit, scan } = poolOptions(opts);
-  const s = settings({ rpc: opts.rpc, cluster: opts.cluster });
-  if (s.cluster !== "mainnet") throw new Error(`CoinGecko pool scenarios are mainnet only (cluster is ${s.cluster}). Use --cluster mainnet, or test devnet with --program and --slot`);
-  if (!s.coingeckoKey) throw new Error("Set COINGECKO_API_KEY (Analyst plan or above) in ~/.config/fly/env or the environment");
-
-  log("step", `CoinGecko: fetching up to ${scan} ${kind === "any" ? "liquidity" : kind === "remove" ? "withdrawal" : "deposit"} events for pool ${opts.pool}`);
-  const [events, pool] = await Promise.all([
-    liquidityEvents({
-      apiKey: s.coingeckoKey,
-      pool: opts.pool,
-      network: opts.network,
-      kind: kind === "any" ? undefined : kind,
-      minUsd: opts.minUsd,
-      limit: scan,
-      signal: opts.signal,
-    }),
-    poolInfo(s.coingeckoKey, opts.pool, opts.network, opts.signal),
-  ]);
-  const chosen = selectEvents(events, { limit, rank });
-  if (!chosen.length) throw new Error(`CoinGecko returned no ${kind === "any" ? "" : `${kind} `}events for this pool${opts.minUsd ? ` above $${opts.minUsd}` : ""}`);
-  const usdSelected = chosen.reduce((sum, e) => sum + e.volumeUsd, 0);
-  log("info", `CoinGecko: ${events.length} event${events.length === 1 ? "" : "s"} fetched${pool.name ? ` for ${pool.name}` : ""}; testing the ${chosen.length} ${rank === "volume" ? "largest" : "most recent"} (${usd(usdSelected)} total)`);
-
-  const program = opts.program ?? (await poolProgram(new Rpc(s.rpcUrl), opts.pool, opts.signal));
-  log("info", `program under test: ${program}${opts.program ? "" : " (owner of the pool account)"}${pool.dex ? ` · ${pool.dex}` : ""}`);
-
-  // Group events by slot, keeping the ranking order of each slot's first event.
-  const bySlot = new Map<number, Target>();
-  for (const e of chosen) {
-    const t = bySlot.get(e.slot) ?? { slot: e.slot, signatures: [], market: new Map<string, MarketEvent[]>() };
-    // Several events can share one transaction: replay it once, keep every event.
-    const list = t.market!.get(e.signature);
-    if (list) list.push(toMarketEvent(e, pool));
-    else {
-      t.signatures!.push(e.signature);
-      t.market!.set(e.signature, [toMarketEvent(e, pool)]);
-    }
-    bySlot.set(e.slot, t);
-  }
-
-  return runTargets(
-    {
-      program,
-      targets: [...bySlot.values()],
-      candidate: opts.candidate,
-      baseline: opts.baseline,
-      maxTx: limit,
-      includeFailed: true, // CoinGecko lists executed events; never filter them out
-      state: opts.state,
-      rpc: opts.rpc,
-      cluster: "mainnet",
-      fixturesDir: opts.fixturesDir,
-      outDir: opts.outDir,
-      signal: opts.signal,
-      scenario: {
-        source: "coingecko",
-        pool: opts.pool,
-        poolName: pool.name,
-        dex: pool.dex,
-        kind,
-        minUsd: opts.minUsd ?? null,
-        rank,
-        eventsFetched: events.length,
-        eventsSelected: chosen.length,
-        usdSelected,
-      },
-    },
-    log,
-  );
 }
 
 const SKIP_FIXTURE_DIRS = new Set(["programs", "node_modules", ".git"]);

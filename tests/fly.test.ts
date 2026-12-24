@@ -91,7 +91,7 @@ test("replay: same build as candidate is IDENTICAL", async () => {
   }
 });
 
-test("Super mode example replays every deposit exactly and catches the minimum-deposit regression", async () => {
+test("Meteora example replays every deposit exactly and catches the minimum-deposit regression", async () => {
   const out = mkdtempSync(join(tmpdir(), "fly-"));
   try {
     const fixtures = ["examples/meteora/fixtures"];
@@ -103,18 +103,13 @@ test("Super mode example replays every deposit exactly and catches the minimum-d
     assert.deepEqual(run.summary.fidelity, { EXACT: 3 });
     assert.equal(run.summary.inconclusive, 0);
     assert.equal(run.ctx.skipped.length, 0);
-    assert.equal(run.summary.market!.eventsTested, 3);
-    assert.equal(run.summary.market!.usdTested, run.summary.market!.usdTotal);
-    assert.equal(run.summary.market!.eventsBreaking, 1);
     const failed = run.results.filter(r => !r.candidate?.ok);
     assert.deepEqual(failed.map(r => r.slot), [481656267]);
     assert.equal(failed[0].diff!.verdict, "BREAKING");
     assert.ok(failed[0].candidate!.logs.some(line => line.includes("Deposit below minimum")));
-    const event = failed[0].markets![0];
-    assert.equal(event.kind, "add");
-    assert.equal(event.quote.amount, "0.00034558");
-    assert.equal(run.summary.market!.usdBreaking, event.volumeUsd);
-    assert.match(readFileSync(run.report.md, "utf8"), /0\.00034558 WBTC/);
+    const md = readFileSync(run.report.md, "utf8");
+    assert.match(md, /\*\*BREAKING\*\*/);
+    assert.doesNotMatch(md, /CoinGecko|\$\d/);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -228,194 +223,24 @@ test("a build override across several programs is refused", async () => {
   }
 });
 
-// ---------------------------------------------------------------- CoinGecko scenarios
+// ---------------------------------------------------------------- reports and fixtures
 
-import { createServer } from "node:http";
-import { liquidityEvents, poolInfo, selectEvents, toMarketEvent, describeEvent, type LiquidityEvent, type PoolInfo } from "../src/coingecko.js";
-import { summarize, marketVerdict, md as mdEscape } from "../src/report.js";
-import { poolOptions } from "../src/runner.js";
-import { previousMarkets } from "../src/fixture.js";
+import { summarize, md as mdEscape } from "../src/report.js";
 
-const SIG = (n: number | string) => `5${String(n).padStart(87, "1")}`.replace(/0/g, "z");
-const POOL: PoolInfo = { address: "2nCQfKbcSFVjvzLsrAjLg1sWenrKDtwWuQ4KCdG53C7t", network: "solana", name: "T / SOL", dex: "PumpSwap", baseSymbol: "T", quoteSymbol: "SOL" };
-const ev = (slot: number, usd: number, sig = `sig${slot}x${usd}`, id = `${sig}:${usd}`, kind: "add" | "remove" = "remove"): LiquidityEvent => ({
-  id, slot, signature: sig, kind, timestamp: "2026-10-16T10:53:26Z", from: "", baseToken: "3GP5xgK7cdSeWkgmcAh4vomARuDYoWi89saU3AKZnhKm", baseAmount: "1.5",
-  quoteToken: "So11111111111111111111111111111111111111112", quoteAmount: "2", basePriceUsd: 1, quotePriceUsd: 100, volumeUsd: usd,
-});
-
-test("selectEvents ranks by USD or recency and dedupes by event id", () => {
-  const evs = [ev(10, 5), ev(11, 500), ev(12, 50), ev(11, 500, "sig11x500")];
-  assert.deepEqual(selectEvents(evs, { limit: 2, rank: "volume" }).map((e) => e.volumeUsd), [500, 50]);
-  assert.deepEqual(selectEvents(evs, { limit: 2, rank: "recent" }).map((e) => e.slot), [12, 11]);
-  assert.equal(selectEvents(evs, { limit: 10, rank: "volume" }).length, 3);
-  // A deposit and a withdrawal in one transaction are two events: ranking must not drop the bigger one.
-  const shared = [ev(20, 5, "same", "e1", "add"), ev(20, 500, "same", "e2", "remove")];
-  assert.deepEqual(selectEvents(shared, { limit: 10, rank: "volume" }).map((e) => e.id), ["e2", "e1"]);
-});
-
-test("pool options: explicit values are validated, not clamped or replaced", () => {
-  const pool = POOL.address;
-  assert.deepEqual(poolOptions({ pool }), { kind: "remove", rank: "volume", minUsd: undefined, limit: 10, scan: 100 });
-  assert.throws(() => poolOptions({ pool, limit: 51 }), /--limit/);
-  assert.throws(() => poolOptions({ pool, limit: 0 }), /--limit/);
-  assert.throws(() => poolOptions({ pool, minUsd: NaN }), /--min-usd/);
-  assert.throws(() => poolOptions({ pool, rank: "biggest" as any }), /--rank/);
-  assert.throws(() => poolOptions({ pool, limit: 20, scan: 10 }), /--scan/);
-  assert.throws(() => poolOptions({ pool: "nope" }), /pool address/);
-});
-
-test("CoinGecko client: documented response shape, pagination, auth header, pool names", async () => {
-  const POOL_OK = "73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB";
-  const POOL_LOOP = "8wUyB7kWLzXdKv7x4bVBYNCmLGK2gQm6nGLPdnRJv8Sx";
-  const POOL_BAD = "3GP5xgK7cdSeWkgmcAh4vomARuDYoWi89saU3AKZnhKm";
-  const seen: { path: string; key: string | undefined; cursor: string | null }[] = [];
-  const attrs = (n: number) => ({
-    block_number: 457611113 + n, tx_hash: SIG(n), tx_from_address: "8wUyB7kWLzXdKv7x4bVBYNCmLGK2gQm6nGLPdnRJv8Sx", block_timestamp: "2026-10-16T10:53:26Z", kind: "remove",
-    base_token_address: "3GP5xgK7cdSeWkgmcAh4vomARuDYoWi89saU3AKZnhKm", base_token_amount: "131587980.65415", quote_token_address: "So11111111111111111111111111111111111111112",
-    quote_token_amount: "187.258906", base_token_price_in_usd: "0.0001417", quote_token_price_in_usd: "106.496866", volume_in_usd: String(1000 * n),
-  });
-  const srv = createServer((req, res) => {
-    const u = new URL(req.url!, "http://x");
-    seen.push({ path: u.pathname, key: req.headers["x-cg-pro-api-key"] as string, cursor: u.searchParams.get("cursor") });
-    res.setHeader("content-type", "application/json");
-    if (u.pathname.includes(`/pools/${POOL_LOOP}/`)) {
-      // Misbehaving API: the same cursor forever, with only unusable rows (an infinite volume).
-      res.end(JSON.stringify({ data: [{ id: "x", attributes: { ...attrs(9), volume_in_usd: "1e309" } }], meta: { next_cursor: "same" } }));
-    } else if (u.pathname.includes(`/pools/${POOL_BAD}`)) {
-      res.statusCode = 400;
-      res.end(JSON.stringify({ error: "unsupported" }));
-    } else if (u.pathname.endsWith("/liquidity_events")) {
-      const page2 = u.searchParams.get("cursor") === "c2";
-      res.end(JSON.stringify({ data: (page2 ? [3] : [1, 2]).map((n) => ({ id: String(n), type: "liquidity_event", attributes: attrs(n) })), meta: { next_cursor: page2 ? null : "c2" } }));
-    } else {
-      res.end(JSON.stringify({
-        data: { attributes: { name: "PEPE / SOL" }, relationships: { base_token: { data: { id: "t1" } }, quote_token: { data: { id: "t2" } }, dex: { data: { id: "pumpswap" } } } },
-        included: [{ id: "t1", attributes: { symbol: "PEPE" } }, { id: "t2", attributes: { symbol: "SOL" } }, { id: "pumpswap", attributes: { name: "PumpSwap" } }],
-      }));
-    }
-  });
-  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  const port = (srv.address() as any).port;
-  const prev = process.env.FLY_COINGECKO_URL;
-  process.env.FLY_COINGECKO_URL = `http://127.0.0.1:${port}`;
-  try {
-    const events = await liquidityEvents({ apiKey: "k", pool: POOL_OK, kind: "remove", limit: 10 });
-    assert.equal(events.length, 3, "follows next_cursor");
-    assert.equal(events[0].slot, 457611114);
-    assert.equal(events[0].quotePriceUsd, 106.496866);
-    assert.ok(seen.every((s) => s.key === "k"), "sends x-cg-pro-api-key");
-    const info = await poolInfo("k", POOL_OK);
-    assert.deepEqual([info.name, info.baseSymbol, info.quoteSymbol, info.dex], ["PEPE / SOL", "PEPE", "SOL", "PumpSwap"]);
-    const m = toMarketEvent(events[2], info);
-    assert.match(describeEvent(m), /^withdrawal \$3,000: 131,587,980\.6542 PEPE \+ 187\.2589 SOL$/);
-    assert.equal(m.id, "3");
-    const before = seen.length;
-    assert.deepEqual(await liquidityEvents({ apiKey: "k", pool: POOL_LOOP, limit: 500 }), [], "drops infinite USD");
-    assert.equal(seen.length - before, 2, "stops when the cursor repeats");
-    await assert.rejects(liquidityEvents({ apiKey: "k", pool: POOL_BAD, limit: 1 }), /CoinGecko HTTP 400/);
-    await assert.rejects(liquidityEvents({ apiKey: "k", pool: "../bad", limit: 1 }), /Invalid pool address/);
-  } finally {
-    if (prev === undefined) delete process.env.FLY_COINGECKO_URL;
-    else process.env.FLY_COINGECKO_URL = prev;
-    srv.close();
-  }
-});
-
-/** Copy the bundled fixtures and attach synthetic (test-only) market events: the long-memo tx is a $50k withdrawal. */
-function pricedFixtures(out: string, pool: PoolInfo = POOL) {
+/** Copy the bundled memo fixtures somewhere writable. */
+function copiedFixtures(out: string) {
   cpSync(FIXTURES, join(out, "fx"), { recursive: true });
-  const dir = join(out, "fx", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
-  for (const f of readdirSync(dir)) {
-    const fx = JSON.parse(readFileSync(join(dir, f), "utf8"));
-    const big = f.includes("2LhuFhzx");
-    fx.markets = [toMarketEvent(ev(fx.slot, big ? 50_000 : 100, fx.signature), pool)];
-    writeFileSync(join(dir, f), JSON.stringify(fx));
-  }
-  return { root: join(out, "fx"), dir };
+  return { root: join(out, "fx"), dir: join(out, "fx", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr") };
 }
 
-test("market totals: USD tested and USD the candidate breaks", async () => {
-  const out = mkdtempSync(join(tmpdir(), "fly-"));
-  try {
-    const { root, dir } = pricedFixtures(out);
-    // Overlapping inputs (the folder plus a file inside it) must not double-count.
-    const one = join(dir, readdirSync(dir).find((f) => f.includes("2LhuFhzx"))!);
-    const r = await runReplay({ fixtures: [root, one], candidate: `${EX}/memo-candidate.so`, outDir: out }, quiet);
-    assert.equal(r.results.length, 4);
-    const s = summarize(r.results);
-    assert.equal(s.market!.events, 4);
-    assert.equal(s.market!.usdTested, 50_300);
-    assert.equal(s.market!.usdBreaking, 50_000);
-    assert.equal(s.market!.largestBreaking!.volumeUsd, 50_000);
-    assert.equal(marketVerdict(s)!.tone, "bad");
-    const md = readFileSync(r.report.md, "utf8");
-    assert.match(md, /breaks 1 event worth \$50,000/);
-    assert.match(md, /\| withdraw \$50,000 \|/);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
-});
-
-test("a candidate that never ran is untested, not a green market result", async () => {
-  const out = mkdtempSync(join(tmpdir(), "fly-"));
-  try {
-    const { root } = pricedFixtures(out);
-    const broken = join(out, "broken.so");
-    writeFileSync(broken, readFileSync(`${EX}/memo-candidate.so`).subarray(0, 256));
-    const r = await runReplay({ fixtures: [root], candidate: broken, outDir: out }, quiet);
-    const s = summarize(r.results);
-    assert.equal(s.market!.usdTested, 0);
-    assert.equal(s.market!.usdUntested, 50_300);
-    assert.equal(marketVerdict(s)!.tone, "warn");
-    assert.doesNotMatch(readFileSync(r.report.md, "utf8"), /breaks none/);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
-});
-
-test("market text can't rewrite the Markdown report", async () => {
+test("Markdown escaping keeps outside text from rewriting the report", () => {
   assert.equal(mdEscape("a | b\n# h"), "a \\| b \\# h");
-  const out = mkdtempSync(join(tmpdir(), "fly-"));
-  try {
-    const { root } = pricedFixtures(out, { ...POOL, name: "X | ## pwn [link](http://e) `", baseSymbol: "<img>" });
-    const r = await runReplay({ fixtures: [root], candidate: `${EX}/memo-candidate.so`, outDir: out }, quiet);
-    const md = readFileSync(r.report.md, "utf8");
-    assert.doesNotMatch(md, /X \| ##/);
-    assert.doesNotMatch(md, /<img>/);
-    assert.doesNotMatch(md, /\]\(http:\/\/e/);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  assert.equal(mdEscape("[link](http://e) <img>"), "\\[link\\]\\(http://e\\) \\<img\\>");
 });
 
-test("validateFixture rejects malformed market events", () => {
+test("fixtures saved with CoinGecko events by older versions still load", () => {
   const { fx } = firstFixture();
-  const good = toMarketEvent(ev(1, 10), POOL);
-  const bad = (patch: (m: any) => void) => {
-    const copy = structuredClone(fx) as any;
-    copy.markets = [structuredClone(good)];
-    patch(copy.markets[0]);
-    return copy;
-  };
-  assert.doesNotThrow(() => validateFixture(bad(() => {})));
-  assert.throws(() => validateFixture(bad((m) => (m.pool = "<script>"))), /invalid fixture: market/);
-  assert.throws(() => validateFixture(bad((m) => (m.volumeUsd = -5))), /market.volumeUsd/);
-  assert.throws(() => validateFixture(bad((m) => (m.base.amount = "1e"))), /market amount/);
-  assert.throws(() => validateFixture(bad((m) => (m.poolName = "a\nb"))), /market pool/);
-  assert.throws(() => validateFixture({ ...structuredClone(fx), markets: good }), /invalid fixture: markets/);
-});
-
-test("re-capturing a transaction keeps its saved CoinGecko events", () => {
-  const out = mkdtempSync(join(tmpdir(), "fly-"));
-  try {
-    const { dir } = pricedFixtures(out);
-    const f = join(dir, readdirSync(dir)[0]);
-    const fx = JSON.parse(readFileSync(f, "utf8"));
-    assert.equal(previousMarkets(f, fx.signature)![0].volumeUsd, fx.markets[0].volumeUsd);
-    assert.equal(previousMarkets(f, "other"), undefined);
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+  assert.doesNotThrow(() => validateFixture({ ...structuredClone(fx), markets: [{ source: "coingecko" }] }));
 });
 
 import { LatestState, ArchiveState } from "../src/state.js";
@@ -425,10 +250,10 @@ import { alignTokenAmounts, tokenBalances, tokenAmount } from "../src/fixture.js
 import { getBase58Decoder } from "@solana/kit";
 import { explain, toMarkdown } from "../src/report.js";
 
-test("two matching replay failures on a successful withdrawal are inconclusive across CLI, Markdown and JSON", () => {
+test("two matching replay failures on a successful transaction are inconclusive across CLI, Markdown and JSON", () => {
   const out = mkdtempSync(join(tmpdir(), "fly-"));
   try {
-    const { dir } = pricedFixtures(out);
+    const { dir } = copiedFixtures(out);
     const file = join(
       dir,
       readdirSync(dir).find((f) => f.includes("2LhuFhzx"))!,
@@ -447,11 +272,7 @@ test("two matching replay failures on a successful withdrawal are inconclusive a
     assert.equal(data.results[0].comparison, "INCONCLUSIVE");
     assert.equal(data.results[0].conclusive, false);
     assert.equal(summary.outcome, "INCONCLUSIVE");
-    assert.equal(summary.market.usdDiverged, 50000);
-    assert.equal(summary.market.usdUntested, 50000);
-    assert.equal(summary.market.usdTested, 0);
     assert.equal(summary.computeUnits, null);
-    assert.equal(marketVerdict(summary)?.tone, "warn");
     const markdown = readFileSync(report.md, "utf8");
     assert.match(markdown, /INCONCLUSIVE/);
     assert.doesNotMatch(markdown, /breaks none|without a failure/);
@@ -460,9 +281,9 @@ test("two matching replay failures on a successful withdrawal are inconclusive a
   }
 });
 
-test("zero-value divergence, skipped scenarios and mixed outcomes cannot produce a green market summary", () => {
+test("divergence, skipped transactions and mixed outcomes cannot produce a green summary", () => {
   const { fx } = firstFixture();
-  const priced = { ...fx, program: "P", accountKeys: [], markets: [toMarketEvent(ev(fx.slot, 0, fx.signature), POOL)] };
+  const priced = { ...fx, program: "P", accountKeys: [] };
   const base = fakeRun({}),
     failed = fakeRun({ ok: false, err: "fail" });
   const unreliable = compare(priced, "f", failed, failed);
@@ -473,34 +294,12 @@ test("zero-value divergence, skipped scenarios and mixed outcomes cannot produce
   assert.equal(summarize([stale]).outcome, "INCONCLUSIVE");
   const mixed = summarize([unreliable, exact]);
   assert.equal(mixed.outcome, "INCONCLUSIVE");
-  assert.equal(mixed.market!.eventsTested, 1);
-  assert.equal(mixed.market!.eventsDiverged, 1);
-  assert.equal(marketVerdict(mixed)?.tone, "warn");
-  const ctx = {
-    scenario: {
-      source: "coingecko" as const,
-      kind: "add" as const,
-      pool: "P",
-      poolName: null,
-      dex: null,
-      rank: "volume" as const,
-      minUsd: null,
-      eventsSelected: 2,
-      eventsFetched: 2,
-      usdSelected: 50,
-    },
-    skipped: [],
-  };
-  const partial = summarize([exact], ctx);
-  assert.equal(partial.market!.usdUntested, 50);
-  assert.equal(partial.outcome, "INCONCLUSIVE");
   assert.equal(summarize([broken, unreliable]).outcome, "BREAKING");
   assert.equal(summarize([exact], { skipped: [{ slot: 1, reason: "RPC failure", incomplete: true }] }).outcome, "INCONCLUSIVE");
   assert.equal(summarize([exact], { skipped: [{ slot: 1, reason: "outside sample" }] }).outcome, "IDENTICAL");
   assert.equal(summarize([]).outcome, "INCONCLUSIVE");
   const baseline = summarize([compare(priced, "f", base, null)]);
   assert.equal(baseline.outcome, "BASELINE");
-  assert.equal(baseline.market!.eventsTested, 0);
   assert.match(explain(baseline, false), /No candidate/);
 });
 

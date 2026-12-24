@@ -27,12 +27,12 @@ async function replay(candidate?: string) {
 test("the default view leads with the broken deposit and the new log lines", async () => {
   const text = await replay(`${METEORA}/minimum-deposit.so`);
   assert.match(text, /program\s+Meteora DAMM v2/);
-  assert.match(text, /Powered by CoinGecko API/);
-  assert.match(text, /✗\s+deposit\s+\$31\.56\s+ddS8u4Kx…C1vx\s+now fails\s+InvalidInput \(6018\)/);
+  assert.doesNotMatch(text, /CoinGecko|\$\d/);
+  assert.match(text, /✗\s+slot\s+481656267\s+ddS8u4Kx…C1vx\s+now fails\s+InvalidInput \(6018\)/);
   assert.equal(text.match(/same behavior/g)?.length, 2);
   assert.match(text, /\+ Program log: Deposit below minimum of 40000 raw token B units/);
   assert.match(text, /− 9 baseline log lines never ran/);
-  assert.match(text, /BREAKING\s+1 of 3 transactions now fails · \$31\.56 of \$184\.06 in real deposits/);
+  assert.match(text, /BREAKING\s+1 of 3 transactions now fails\n/);
   assert.match(text, /baseline reproduced mainnet exactly on 3 of 3/);
   for (const line of text.split("\n")) assert.ok(line.length <= 100, `line wider than the terminal: ${line}`);
 });
@@ -58,7 +58,7 @@ test("fly demo needs no keys, shows the patch, and exits 0 even though the repla
   try {
     const r = spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", "demo", "-o", out], {
       encoding: "utf8",
-      env: { ...process.env, FLY_ENV_FILE: "/nonexistent", COINGECKO_API_KEY: "", ALCHEMY_API_KEY: "", NO_COLOR: "1" },
+      env: { ...process.env, FLY_ENV_FILE: "/nonexistent", ALCHEMY_API_KEY: "", NO_COLOR: "1" },
     });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /The change under review/);
@@ -80,9 +80,8 @@ test("a REVIEW run whose only difference is an existing failure doesn't claim co
       baseline: { ...r.baseline, ok: false, err: "Instruction 0: Custom(1 / 0x1)" },
       onchain: { ...r.onchain, ok: false, err: "Instruction 0: Custom(1 / 0x1)" },
       candidate: { ...r.candidate!, ok: false, err: "Instruction 0: Custom(1 / 0x1)" },
-      markets: undefined,
     }));
-    const text = plain(renderSummary({ ...run.ctx, scenario: undefined }, failed, { width: 100 }));
+    const text = plain(renderSummary(run.ctx, failed, { width: 100 }));
     assert.match(text, /REVIEW\s+no new failures · 3 of 3 failed the same way on both builds/);
     assert.doesNotMatch(text, /compute changed/);
   } finally {

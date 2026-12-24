@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkCluster, runPoolTest, runReplay, settings } from "../src/runner.js";
+import { checkCluster, runReplay, settings } from "../src/runner.js";
 import { parseCluster } from "../src/cluster.js";
 import { renderSummary } from "../src/terminal.js";
 import { explain } from "../src/report.js";
@@ -101,14 +101,6 @@ test("checkCluster refuses an RPC on the wrong cluster", async () => {
   await checkCluster(fakeRpc(new Error("HTTP 429")), "devnet", log);
   assert.equal(warnings.length, 2, "unknown genesis and RPC errors only warn");
 });
-
-test("pool scenarios refuse devnet", () =>
-  withEnv({ COINGECKO_API_KEY: "x" } as any, async () => {
-    await assert.rejects(
-      runPoolTest({ pool: "73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB", cluster: "devnet" }, quiet),
-      /mainnet only/,
-    );
-  }));
 
 test("replays of devnet fixtures are labelled devnet", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fly-cluster-"));

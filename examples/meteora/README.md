@@ -1,6 +1,6 @@
 # Meteora deposit example
 
-From the Fly project root, run the same comparison as **Super mode → Use example → Run test**.
+From the Fly project root, run the same comparison as `fly demo` or **Use example → Run test** in `fly serve`.
 
 ```sh
 npm run fly -- replay examples/meteora/fixtures --candidate examples/meteora/minimum-deposit.so
@@ -16,15 +16,13 @@ Fly runs both programs locally on three recorded PSTR / WBTC deposits. The basel
 
 ## How the sample was captured
 
-[Powered by CoinGecko API](https://www.coingecko.com/en/api)
-
-CoinGecko supplied the deposit events and historical USD values for Meteora DAMM v2 pool `73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB`. The fixtures contain the original signed mainnet transactions, transaction metadata and deployed program binaries. The replay computes a new result each time.
+The deposits went into Meteora DAMM v2 pool `73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB`. The fixtures contain the original signed mainnet transactions, transaction metadata and deployed program binaries. The replay computes a new result each time.
 
 These are selected deposits with reconstructed inputs. Fly restored pre-transaction lamports and SPL amounts from transaction metadata. For each deposit, the pool's square-root price came from the last preceding swap for this pool. The swap signature is in each fixture’s notes. The transaction at slot 481605884 between the second swap and deposit only claimed position fees. Both vault balances were checked against their latest preceding recorded balances.
 
 To audit the price, decode the preceding swap's Meteora inner instruction for the Anchor `EvtSwap2` event. After checking the event discriminator and pool address, read the 16 little-endian bytes at offset 100 of the instruction, including the event CPI prefix. This is `swap_result.next_sqrt_price`. Those bytes populate `Pool.sqrt_price` at offset 456 in the saved pool account, including its discriminator. The deposit's expected outputs are unchanged.
 
-Other pool fields come from the latest snapshot at capture time. Exact replay validates the observable behavior of these three deposits. It does not establish that every historical account field is available. Manually entered addresses continue to fetch fresh events and use the configured state provider.
+Other pool fields come from the latest snapshot at capture time. Exact replay validates the observable behavior of these three deposits. It does not establish that every historical account field is available.
 
 ## Candidate source
 

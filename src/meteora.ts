@@ -27,17 +27,41 @@ interface PriorTransaction {
   };
 }
 
+const poolData = (base64: string) => {
+  const data = Buffer.from(base64, "base64");
+  return data.length === 1112 && data.toString("hex", 0, 8) === POOL;
+};
+
+/** Instructions DAMM v2 itself ran, from its own log line right after each invocation. */
+function programInstructions(logs: string[]): string[] {
+  const out: string[] = [];
+  logs.forEach((line, i) => {
+    if (!line.startsWith(`Program ${PROGRAM} invoke [`)) return;
+    // Anchor emits events through a self-call that logs nothing and returns at once.
+    if (!line.endsWith("[1]") && logs[i + 1]?.startsWith(`Program ${PROGRAM} consumed `)) return;
+    const m = logs[i + 1]?.match(/^Program log: Instruction: (\w+)$/);
+    out.push(m ? m[1] : "?");
+  });
+  return out;
+}
+
+/** A plain deposit: it adds liquidity (optionally opening the position) and does nothing else to the pool. */
+export function isDeposit(logs: string[]): boolean {
+  const names = programInstructions(logs);
+  return names.includes("AddLiquidity") && names.every(n => n === "AddLiquidity" || n === "CreatePosition");
+}
+
 /** Recover one input from earlier finalized history, never the deposit's expected output.
  * The current snapshot remains approximate and still goes through the normal fidelity checks. */
-export async function restoreMeteoraPrice(fx: Fixture, pre: TokenBalance[], rpc: Pick<Rpc, "call">) {
-  const deposits = fx.markets ?? [];
-  const pool = deposits[0]?.pool;
-  if (!pool || fx.program !== PROGRAM || fx.state.kind !== "latest" || fx.onchain.err ||
-      deposits.some(m => m.kind !== "add" || m.pool !== pool)) return;
-  const account = fx.accounts.find(a => a.address === pool && a.owner === PROGRAM);
-  if (!account) return;
+export async function restoreMeteoraPrice(fx: Fixture, pre: TokenBalance[], rpc: Pick<Rpc, "call">, writable: Set<string>) {
+  if (fx.program !== PROGRAM || fx.state.kind !== "latest" || fx.onchain.err || !isDeposit(fx.onchain.logs)) return;
+  // Exactly one DAMM v2 pool in the snapshot, and the transaction writes to it: the pool the deposit went into.
+  const pools = fx.accounts.filter(a => a.owner === PROGRAM && poolData(a.data));
+  if (pools.length !== 1 || !writable.has(pools[0].address)) return;
+  const account = pools[0];
+  const pool = account.address;
   const data = Buffer.from(account.data, "base64");
-  if (data.length !== 1112 || data.toString("hex", 0, 8) !== POOL || data[484] > 1) return;
+  if (data[484] > 1) return;
   const key = (offset: number) => address.decode(data.subarray(offset, offset + 32));
   const vaults = [0, 32].map(i => ({ address: key(232 + i), mint: key(168 + i) }));
   const balances = (rows: TokenBalance[]) => vaults.map(v =>

@@ -1,7 +1,6 @@
 /** Turn run results into verdicts: does the replay match the chain, and what did the candidate change? */
 import { diffArrays } from "diff";
 import { tokenAmount, type Fixture } from "./fixture.js";
-import type { MarketEvent } from "./coingecko.js";
 import { type RunResult, formatOnchainError } from "./simulate.js";
 import { isSkipped } from "./capture.js";
 import type { StateKind } from "./state.js";
@@ -26,8 +25,6 @@ export interface TxComparison {
   signature: string;
   fixturePath: string;
   stateKind: StateKind;
-  /** The real market event (CoinGecko) this transaction executed, if known. */
-  markets?: MarketEvent[];
   notes: string[];
   onchain: { ok: boolean; err: string | null; computeUnits: number | null; logs: string[] };
   baseline: RunResult;
@@ -196,7 +193,6 @@ export function compare(fx: Fixture, fixturePath: string, baseline: RunResult, c
     signature: fx.signature,
     fixturePath,
     stateKind: fx.state.kind,
-    ...(fx.markets?.length ? { markets: fx.markets } : {}),
     notes: fx.notes,
     onchain,
     baseline,

@@ -317,31 +317,6 @@
     "11111111111111111111111111111111",
     "ComputeBudget111111111111111111111111111111"
   ],
-  "markets": [
-    {
-      "source": "coingecko",
-      "id": "solana_481605903_3P3znsQEex5ctFAXgUjAX4Rmauo5evkjxfLJ7aBB1DWPH11swjh3Hv8Qk7WVtq8wGBmggKT7nLjYhm4MV2p1DyWU_30_1797293951",
-      "pool": "73RprAQoNNjijUHswghSgVVv4GZZeVk7m7HQWpEdizqB",
-      "poolName": "PSTR / WBTC",
-      "dex": "Meteora DAMM V2",
-      "kind": "add",
-      "volumeUsd": 114.14262300345506,
-      "timestamp": "2026-12-15T00:19:11Z",
-      "from": "A7FHS2ZKJhp1Vq6bs42aaqdbXeECMFXcUKfZvQE6gzwk",
-      "base": {
-        "token": "HPtB7L65mfTwd4UQEKW3Fo5G1ASijF2iAXQEnDFnBTXh",
-        "symbol": "PSTR",
-        "amount": "628315.299753",
-        "priceUsd": 0.00009134385382165399
-      },
-      "quote": {
-        "token": "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
-        "symbol": "WBTC",
-        "amount": "0.00124286",
-        "priceUsd": 45660.71971815676
-      }
-    }
-  ],
   "notes": [
     "Account state is the chain's LATEST state, not the state before this slot. Divergence from on-chain results is expected for busy accounts.",
     "Latest state: lamports of 2 account(s) set to the chain's recorded pre-transaction balance, 3 account(s) that did not exist yet removed. Other state may still be stale.",

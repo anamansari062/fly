@@ -4,9 +4,8 @@ import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readF
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAddress } from "@solana/kit";
-import { type Logger, type RunOutput, findFixtures, isSolanaElf, parseSlots, poolOptions, runPoolTest, runReplay, runTest, settings, stateProvider } from "./runner.js";
+import { type Logger, type RunOutput, findFixtures, isSolanaElf, parseSlots, runReplay, runTest, settings, stateProvider } from "./runner.js";
 import { Rpc } from "./rpc.js";
-import { credit, liquidityEvents, resolvePrograms } from "./coingecko.js";
 import { dumpProgram } from "./dump.js";
 import { runWatch } from "./watch.js";
 import { loadFixture, sha256 } from "./fixture.js";
@@ -241,7 +240,6 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       cluster: s.cluster,
       rpc: new Rpc(s.rpcUrl).displayUrl,
       archive: s.archiveUrl ? new Rpc(s.archiveUrl).displayUrl : null,
-      coingecko: Boolean(s.coingeckoKey),
       grpc: Boolean(s.grpcUrl),
       clusters: { mainnet: { grpc: Boolean(mainnet.grpcUrl) }, devnet: { grpc: Boolean(devnet.grpcUrl) } },
       busy,
@@ -300,7 +298,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       rpc: typeof b.rpc === "string" && b.rpc ? b.rpc : undefined,
       cluster: given(b.cluster) ? pick(b.cluster, ["mainnet", "devnet"] as const, "mainnet", "cluster") : undefined,
     });
-    if (b.mode !== undefined && !["pool", "manual", "live"].includes(b.mode)) throw new HttpError(400, "mode must be pool, manual or live");
+    if (b.mode !== undefined && !["manual", "live"].includes(b.mode)) throw new HttpError(400, "mode must be manual or live");
     if (b.mode === "live") {
       const program = String(b.program ?? "").trim();
       const account = typeof b.account === "string" && b.account.trim() ? b.account.trim() : undefined;
@@ -312,28 +310,6 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       return stream(res, (log, signal) =>
         runWatch({ program, accounts: account ? [account] : undefined, candidate, baseline, maxTx, duration, rpc: common().rpc, cluster: common().cluster, signal }, log),
       );
-    }
-    if (b.mode === "pool") {
-      // Same rules as the CLI: CoinGecko picks the slots and transactions.
-      if (given(b.slots) || (Array.isArray(b.tx) ? b.tx.length : given(b.tx))) {
-        throw new HttpError(400, "pool mode picks slots and transactions from CoinGecko; drop slots/tx, or use manual mode");
-      }
-      const opts = {
-        pool: String(b.pool ?? "").trim(),
-        kind: pick(b.kind, ["remove", "add", "any"] as const, "remove", "kind"),
-        minUsd: optNum(b.minUsd),
-        limit: optNum(b.limit),
-        scan: optNum(b.scan),
-        rank: pick(b.rank, ["volume", "recent"] as const, "volume", "rank"),
-        program: typeof b.program === "string" && b.program.trim() ? b.program.trim() : undefined,
-      };
-      try {
-        poolOptions(opts);
-      } catch (e) {
-        throw new HttpError(400, (e as Error).message.replace(/--([a-z-]+)/g, "$1"));
-      }
-      const shared = common();
-      return stream(res, (log, signal) => runPoolTest({ ...opts, ...shared, signal }, log));
     }
     return stream(res, (log, signal) =>
       runTest(
@@ -360,23 +336,6 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     return stream(res, (log) =>
       runReplay({ fixtures, program, candidate: localPath(b.candidate, "candidate"), baseline: localPath(b.baseline, "baseline") }, log),
     );
-  }
-
-  if (req.method === "POST" && url.pathname === "/api/events") {
-    const b = await readJson(req);
-    const pool = String(b.pool ?? "").trim();
-    if (!isAddress(pool)) throw new HttpError(400, `Not a valid pool address: ${pool}`);
-    const s = settings();
-    if (!s.coingeckoKey) throw new HttpError(400, "COINGECKO_API_KEY is not set (put it in ~/.config/fly/env and restart fly serve)");
-    const events = await liquidityEvents({
-      apiKey: s.coingeckoKey,
-      pool,
-      kind: b.kind === "add" || b.kind === "remove" ? b.kind : undefined,
-      minUsd: Number(b.minUsd) > 0 ? Number(b.minUsd) : undefined,
-      limit: Math.min(Math.max(1, Math.trunc(Number(b.limit)) || 10), 500),
-    });
-    const programs = b.resolveProgram ? await resolvePrograms(new Rpc(s.rpcUrl), events) : events.map(() => []);
-    return send(res, 200, { attribution: credit, events: events.map((e, i) => ({ ...e, programs: programs[i] })) });
   }
 
   if (req.method === "POST" && url.pathname === "/api/dump") {
